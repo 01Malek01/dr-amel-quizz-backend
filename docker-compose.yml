@@ -56,6 +56,8 @@ services:
       JWT_SECRET: ${DQ_JWT_SECRET:?اضبط JWT_SECRET في ملف البيئة}
       ADMIN_PASSWORD: ${DQ_ADMIN_PASSWORD:?اضبط ADMIN_PASSWORD في ملف البيئة}
       JWT_EXPIRES_IN: ${DQ_JWT_EXPIRES_IN:-7d}
+      # جلسة الطالب: طويلة وتتجدد مع الاستخدام
+      STUDENT_JWT_EXPIRES_IN: ${DQ_STUDENT_JWT_EXPIRES_IN:-180d}
       CLIENT_URL: ${DQ_CLIENT_URL:-http://localhost:3006}
       ADMIN_NAME: ${DQ_ADMIN_NAME:-Dr. Amel}
       ADMIN_EMAIL: ${DQ_ADMIN_EMAIL:-admin@dramel-quizzes.com}

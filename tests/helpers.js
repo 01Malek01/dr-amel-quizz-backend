@@ -66,7 +66,7 @@ function client(baseUrl) {
     } catch {
       parsed = { __unparsed: text.slice(0, 400) };
     }
-    return { status: res.status, body: parsed };
+    return { status: res.status, body: parsed, headers: res.headers };
   };
 }
 

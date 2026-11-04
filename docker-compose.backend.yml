@@ -66,6 +66,8 @@ services:
       JWT_SECRET: ${DQ_JWT_SECRET:?اضبط JWT_SECRET في ملف البيئة}
       ADMIN_PASSWORD: ${DQ_ADMIN_PASSWORD:?اضبط ADMIN_PASSWORD في ملف البيئة}
       JWT_EXPIRES_IN: ${DQ_JWT_EXPIRES_IN:-7d}
+      # جلسة الطالب: طويلة وتتجدد مع الاستخدام
+      STUDENT_JWT_EXPIRES_IN: ${DQ_STUDENT_JWT_EXPIRES_IN:-180d}
       # عناوين الواجهة المسموح لها (CORS). عدة عناوين تُفصل بفاصلة، ويمكن
       # استخدام النجمة بدل النطاق الفرعي: https://*.vercel.app
       CLIENT_URL: ${DQ_CLIENT_URL:?اضبط CLIENT_URL بعنوان الواجهة على Vercel}

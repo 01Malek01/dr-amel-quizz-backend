@@ -1,6 +1,17 @@
 const { ApiError } = require('../utils/ApiError');
-const { verifyToken } = require('../utils/jwt');
+const { signToken, verifyToken } = require('../utils/jwt');
 const User = require('../models/User');
+
+// تجديد الجلسة مع الاستخدام: أول طلب بعد يوم من إصدار التوكن يحمل في ردّه توكنًا
+// جديدًا بمدة كاملة، فلا تنتهي جلسة من يستخدم المنصة. الواجهة تحفظه تلقائيًا.
+const RENEW_AFTER_SECONDS = 24 * 60 * 60;
+const SESSION_HEADER = 'X-Session-Token';
+
+const renewIfAged = (res, decoded, user) => {
+  if (decoded.iat && Date.now() / 1000 - decoded.iat > RENEW_AFTER_SECONDS) {
+    res.set(SESSION_HEADER, signToken(user));
+  }
+};
 
 const protect = async (req, res, next) => {
   let token = null;
@@ -22,6 +33,7 @@ const protect = async (req, res, next) => {
       return next(new ApiError(401, 'الحساب غير موجود أو معطّل'));
     }
     req.user = user;
+    renewIfAged(res, decoded, user);
     next();
   } catch (error) {
     next(new ApiError(401, 'انتهت صلاحية جلستك. يرجى تسجيل الدخول مجددًا'));
@@ -37,7 +49,10 @@ const optionalAuth = async (req, res, next) => {
   try {
     const decoded = verifyToken(header.split(' ')[1]);
     const user = await User.findById(decoded.id);
-    if (user && user.isActive) req.user = user;
+    if (user && user.isActive) {
+      req.user = user;
+      renewIfAged(res, decoded, user);
+    }
   } catch {
     // توكن منتهٍ أو تالف: يُعامل صاحبه كزائر
   }
@@ -51,4 +66,4 @@ const adminOnly = (req, res, next) => {
   next();
 };
 
-module.exports = { protect, optionalAuth, adminOnly };
+module.exports = { protect, optionalAuth, adminOnly, SESSION_HEADER };

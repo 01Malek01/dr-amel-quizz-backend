@@ -57,6 +57,8 @@ app.use(
       callback(null, originMatchers.some((matches) => matches(normalized)));
     },
     credentials: true,
+    // الواجهة على نطاق آخر (Vercel): بدون هذا لا يستطيع المتصفح قراءة ترويسة التجديد
+    exposedHeaders: ['X-Session-Token'],
   })
 );
 app.use(express.json({ limit: '10mb' }));
