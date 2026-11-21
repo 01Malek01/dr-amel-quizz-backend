@@ -43,4 +43,7 @@ const normalExamResultSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// محاولة واحدة لكل طالب في كل اختبار، يفرضها قاعدة البيانات حتى مع تسليمين متزامنين
+normalExamResultSchema.index({ exam: 1, user: 1 }, { unique: true });
+
 module.exports = mongoose.model('NormalExamResult', normalExamResultSchema);

@@ -534,3 +534,105 @@ describe('حذف نتيجة طالب في الاختبار التحصيلي', ()
     assert.equal((await submit()).status, 201, 'المهلة سقطت مع حذف النتيجة');
   });
 });
+
+describe('محاولة واحدة فقط في الاختبار التحصيلي', () => {
+  const NormalExamResult = require('../src/models/NormalExamResult');
+  let oneExam;
+  let oneCode;
+  let oneQuestions;
+
+  const student = async (nationalId) => {
+    await asAdmin('/users', {
+      method: 'POST',
+      body: { name: `طالب ${nationalId}`, nationalId, password: 'pass1234', role: 'student' },
+    });
+    return (
+      await request('/auth/login', { method: 'POST', body: { identifier: nationalId, password: 'pass1234' } })
+    ).body.token;
+  };
+
+  const answersOf = () =>
+    oneQuestions.map((q) => ({
+      questionId: String(q._id),
+      optionId: String(q.options.find((o) => o.isCorrect)._id),
+    }));
+
+  before(async () => {
+    const created = await asAdmin('/normal-exams', {
+      method: 'POST',
+      body: { title: 'اختبار بمحاولة واحدة', totalGrade: 10 },
+    });
+    oneExam = created.body.data._id;
+    oneCode = created.body.data.code;
+    oneQuestions = (
+      await asAdmin(`/normal-exams/${oneExam}/questions`, {
+        method: 'PUT',
+        body: {
+          questions: [
+            {
+              _id: null,
+              text: 'سؤال',
+              options: [
+                { text: 'صحيحة', isCorrect: true },
+                { text: 'خاطئة', isCorrect: false },
+              ],
+            },
+          ],
+        },
+      })
+    ).body.data;
+    await asAdmin(`/normal-exams/${oneExam}/active`, { method: 'POST', body: { active: true } });
+  });
+
+  test('لا إعادة حتى بعد مرور أيام على المحاولة الأولى', async () => {
+    const token = await student('61000001');
+    const first = await request(`/normal-exam/${oneCode}/submit`, {
+      method: 'POST',
+      token,
+      body: { answers: answersOf() },
+    });
+    assert.equal(first.status, 201, first.body.message);
+
+    // كأن المحاولة كانت قبل أسبوع: كانت القاعدة القديمة تسمح بالإعادة بعد يومين
+    await NormalExamResult.updateOne(
+      { _id: first.body.data.resultId },
+      { submittedAt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }
+    );
+
+    const questions = await request(`/normal-exam/${oneCode}/questions`, { token });
+    assert.equal(questions.status, 409, 'يُرفض قبل أن يرى الأسئلة');
+    assert.match(questions.body.message, /لا يمكن إعادته/);
+
+    const again = await request(`/normal-exam/${oneCode}/submit`, {
+      method: 'POST',
+      token,
+      body: { answers: answersOf() },
+    });
+    assert.equal(again.status, 409);
+  });
+
+  test('تسليمان في اللحظة نفسها لا يحفظان إلا نتيجة واحدة', async () => {
+    const token = await student('61000002');
+    const send = () =>
+      request(`/normal-exam/${oneCode}/submit`, { method: 'POST', token, body: { answers: answersOf() } });
+    const statuses = (await Promise.all([send(), send(), send()])).map((r) => r.status).sort();
+    assert.deepEqual(statuses, [201, 409, 409]);
+
+    const results = await asAdmin(`/normal-exams/${oneExam}/results`);
+    const mine = results.body.data.results.filter((r) => r.nationalId === '61000002');
+    assert.equal(mine.length, 1);
+  });
+
+  test('حذف النتيجة من صفحة النتائج هو الطريق الوحيد للإعادة', async () => {
+    const token = await request('/auth/login', {
+      method: 'POST',
+      body: { identifier: '61000001', password: 'pass1234' },
+    }).then((r) => r.body.token);
+    const row = (await asAdmin(`/normal-exams/${oneExam}/results`)).body.data.results.find(
+      (r) => r.nationalId === '61000001'
+    );
+    assert.equal((await asAdmin(`/normal-exams/${oneExam}/results/${row._id}`, { method: 'DELETE' })).status, 200);
+
+    assert.equal((await request(`/normal-exam/${oneCode}/questions`, { token })).status, 200);
+  });
+});

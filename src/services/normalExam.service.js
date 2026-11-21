@@ -5,7 +5,6 @@ const NormalQuestion = require('../models/NormalQuestion');
 const NormalExamResult = require('../models/NormalExamResult');
 const { persistQuestions, isObjectId } = require('../utils/persistQuestions');
 
-const RETAKE_COOLDOWN_MS = 2 * 24 * 60 * 60 * 1000;
 
 const isWithinDates = (exam) => {
   const now = Date.now();
@@ -66,13 +65,10 @@ const assertCanTake = async (req, exam) => {
     throw new ApiError(403, 'هذا الاختبار غير متاح حاليًا. راجع أوقات بدايته/نهايته أو المسؤول.');
   }
 
+  // محاولة واحدة فقط. لإتاحة إعادة الاختبار لطالب يحذف المسؤول نتيجته من صفحة النتائج.
   const last = await getLastResult(exam, req.user);
   if (last) {
-    const waitMs = RETAKE_COOLDOWN_MS - (Date.now() - new Date(last.submittedAt).getTime());
-    if (waitMs > 0) {
-      const hours = Math.ceil(waitMs / (60 * 60 * 1000));
-      throw new ApiError(409, `أديت هذا الاختبار مؤخرًا. يمكنك إعادته بعد ${hours} ساعة.`);
-    }
+    throw new ApiError(409, 'لقد أديت هذا الاختبار بالفعل، ولا يمكن إعادته.');
   }
 };
 
@@ -168,7 +164,6 @@ const assertCanActivate = (exam) => {
 };
 
 module.exports = {
-  RETAKE_COOLDOWN_MS,
   isWithinDates,
   assertValidWindow,
   assertCanActivate,
