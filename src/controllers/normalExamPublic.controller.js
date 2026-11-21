@@ -17,6 +17,11 @@ const getMeta = asyncHandler(async (req, res) => {
 
   const questionCount = await questionCountFor(exam._id);
 
+  // طالب أدّى الاختبار: تعرض الصفحة نتيجته بدل زر «ابدأ الاختبار»
+  const mine = req.user
+    ? await NormalExamResult.findOne({ exam: exam._id, user: req.user._id }).sort({ submittedAt: 1 })
+    : null;
+
   res.json({
     success: true,
     data: {
@@ -29,6 +34,19 @@ const getMeta = asyncHandler(async (req, res) => {
       available: getEffectiveActive(exam),
       startsAt: exam.startsAt,
       endsAt: exam.endsAt,
+      myResult: mine
+        ? {
+            resultId: mine._id,
+            examTitle: exam.title,
+            correctCount: mine.correctCount,
+            skippedCount: mine.skippedCount || 0,
+            questionCount: mine.questionCount,
+            grade: mine.grade,
+            totalGrade: mine.totalGrade,
+            percentage: mine.totalGrade ? Math.round((mine.grade / mine.totalGrade) * 100) : 0,
+            submittedAt: mine.submittedAt,
+          }
+        : null,
     },
   });
 });

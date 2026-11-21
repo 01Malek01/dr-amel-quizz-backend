@@ -636,3 +636,34 @@ describe('محاولة واحدة فقط في الاختبار التحصيلي'
     assert.equal((await request(`/normal-exam/${oneCode}/questions`, { token })).status, 200);
   });
 });
+
+describe('صفحة الاختبار لا تعرض زر البدء لمن أدّاه', () => {
+  test('بيانات الاختبار تحمل نتيجة الطالب إن أدّاه، ولا تحملها لزائر', async () => {
+    const created = await asAdmin('/normal-exams', { method: 'POST', body: { title: 'اختبار النتيجة', totalGrade: 10 } });
+    const code = created.body.data.code;
+    const qs = (
+      await asAdmin(`/normal-exams/${created.body.data._id}/questions`, {
+        method: 'PUT',
+        body: { questions: [{ _id: null, text: 'س', options: [{ text: 'صحيحة', isCorrect: true }, { text: 'خاطئة', isCorrect: false }] }] },
+      })
+    ).body.data;
+    await asAdmin(`/normal-exams/${created.body.data._id}/active`, { method: 'POST', body: { active: true } });
+
+    await asAdmin('/users', { method: 'POST', body: { name: 'طالب النتيجة', nationalId: '62000001', password: 'pass1234', role: 'student' } });
+    const token = (await request('/auth/login', { method: 'POST', body: { identifier: '62000001', password: 'pass1234' } })).body.token;
+
+    assert.equal((await request(`/normal-exam/${code}`, { token })).body.data.myResult, null, 'لم يؤدّه بعد');
+
+    await request(`/normal-exam/${code}/submit`, {
+      method: 'POST',
+      token,
+      body: { answers: [{ questionId: String(qs[0]._id), optionId: String(qs[0].options[0]._id) }] },
+    });
+
+    const meta = await request(`/normal-exam/${code}`, { token });
+    assert.equal(meta.status, 200);
+    assert.equal(meta.body.data.myResult.grade, 10);
+    assert.equal(meta.body.data.myResult.percentage, 100);
+    assert.equal((await request(`/normal-exam/${code}`)).body.data.myResult, null, 'زائر بلا تسجيل دخول');
+  });
+});

@@ -53,5 +53,10 @@ const sessionSchema = new mongoose.Schema(
 );
 
 sessionSchema.index({ user: 1, exam: 1, status: 1 });
+// جلسة مفتوحة واحدة فقط لكل طالب في كل اختبار، حتى لو ضغط «ابدأ» من عدة تبويبات معًا
+sessionSchema.index(
+  { user: 1, exam: 1 },
+  { unique: true, partialFilterExpression: { status: 'in-progress' }, name: 'one_open_session' }
+);
 
 module.exports = mongoose.model('Session', sessionSchema);

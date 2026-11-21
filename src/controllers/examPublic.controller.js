@@ -65,6 +65,16 @@ const getMeta = asyncHandler(async (req, res) => {
 
   const questionCount = await Question.countDocuments({ exam: exam._id });
 
+  // طالب أنهى الاختبار وسُجّلت نتيجته: تعرض الصفحة نتيجته بدل زر «ابدأ الاختبار»
+  const finished = req.user
+    ? await Session.findOne({ user: req.user._id, exam: exam._id, status: 'completed' })
+    : null;
+  // جلسة لم تكتمل: تستأنفها الصفحة بدل أن تعرض «ابدأ الاختبار»
+  const open =
+    req.user && !finished
+      ? await Session.findOne({ user: req.user._id, exam: exam._id, status: 'in-progress' })
+      : null;
+
   res.json({
     success: true,
     data: {
@@ -79,6 +89,9 @@ const getMeta = asyncHandler(async (req, res) => {
       showScoreHistory: exam.showScoreHistory,
       feedbackType: exam.feedbackType,
       instructions: await Setting.get('feedbackExamInstructions'),
+      myResult: finished ? await buildResult(exam, finished, req.user._id) : null,
+      // 'awaitingPostSurvey': رأى نتيجته وبقي المقياس البعدي · 'inProgress': في منتصف الاختبار
+      myProgress: open ? (open.questionsFinishedAt ? 'awaitingPostSurvey' : 'inProgress') : null,
     },
   });
 });
@@ -107,7 +120,13 @@ const start = asyncHandler(async (req, res) => {
   });
 
   if (!session) {
-    session = await Session.create({ user: req.user._id, exam: exam._id });
+    try {
+      session = await Session.create({ user: req.user._id, exam: exam._id });
+    } catch (err) {
+      // طلب متزامن أنشأ الجلسة قبلنا: نستخدمها
+      if (err.code !== 11000) throw err;
+      session = await Session.findOne({ user: req.user._id, exam: exam._id, status: 'in-progress' });
+    }
   }
 
   const questions = await Question.find({ exam: exam._id }).sort({ order: 1 });

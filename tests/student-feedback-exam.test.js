@@ -964,3 +964,44 @@ describe('الإجابات الصحيحة لا تصل إلى المتصفح قب
     assert.equal(wrongOnly.correctOptionId, undefined, 'سؤال لم يُصب لا تُكشف إجابته');
   });
 });
+
+describe('صفحة الاختبار البنائي لا تعرض زر البدء لمن أنهاه', () => {
+  test('بيانات الاختبار تحمل النتيجة المسجلة فقط', async () => {
+    await makeFeedbackExam({ questionCount: 1, code: 'DONEEX1' });
+    const start = await request('/exam/DONEEX1/start', { method: 'POST', token: users.studentToken });
+    const [q] = await answerKey(start.body.data.questions);
+    await request('/exam/DONEEX1/submit', {
+      method: 'POST',
+      token: users.studentToken,
+      body: { questionId: q._id, optionId: correctOptionOf(q)._id },
+    });
+    await answerUsefulness('DONEEX1');
+    await finishExam('DONEEX1');
+
+    const shown = await request('/exam/DONEEX1', { token: users.studentToken });
+    assert.equal(shown.body.data.myResult, null, 'رأى النتيجة ولم تُسجَّل: يُكمل المقياس البعدي من زر البدء');
+
+    await answerPost('DONEEX1', postAnswers(4));
+    const meta = await request('/exam/DONEEX1', { token: users.studentToken });
+    assert.equal(meta.body.data.myResult.recorded, true);
+    assert.equal(meta.body.data.myResult.correctCount, 1);
+    assert.equal((await request('/exam/DONEEX1')).body.data.myResult, null, 'زائر بلا تسجيل دخول');
+  });
+});
+
+describe('طالب يحاول كسر النظام', () => {
+  test('بدء الاختبار من عدة تبويبات في اللحظة نفسها يفتح جلسة واحدة', async () => {
+    await makeFeedbackExam({ questionCount: 1, code: 'RACEEX1' });
+    const starts = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        request('/exam/RACEEX1/start', { method: 'POST', token: users.studentToken })
+      )
+    );
+    assert.ok(starts.every((r) => r.status === 200), starts.map((r) => r.status).join(','));
+    assert.equal(new Set(starts.map((r) => String(r.body.data.sessionId))).size, 1, 'كل التبويبات على الجلسة نفسها');
+    const exam = await request('/exam/RACEEX1', { token: users.studentToken });
+    assert.equal(exam.status, 200);
+    const open = await Session.countDocuments({ status: 'in-progress', user: users.student._id, exam: (await Session.findById(starts[0].body.data.sessionId)).exam });
+    assert.equal(open, 1);
+  });
+});
