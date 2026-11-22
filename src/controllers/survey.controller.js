@@ -11,8 +11,12 @@ const {
   getPostExamSurvey,
   savePostExamSurvey,
   resetPostExamSurvey,
+  getPreExamSurvey,
+  savePreExamSurvey,
+  resetPreExamSurvey,
 } = require('../services/scaleDefinition.service');
 const {
+  applyScaleToAllSurveys,
   ensureCode,
   questionCountFor,
   saveQuestions,
@@ -83,7 +87,7 @@ const assertExamHasNoSurvey = async (examId, excludeSurveyId = null) => {
 };
 
 const getTemplate = asyncHandler(async (req, res) => {
-  const { title, intro, choices, items } = await getPostExamSurvey();
+  const { title, intro, choices, items } = await getPreExamSurvey();
   res.json({ success: true, data: { title, intro, choices, items } });
 });
 
@@ -96,7 +100,7 @@ const createSurvey = asyncHandler(async (req, res) => {
 
   await assertExamHasNoSurvey(examDoc._id);
 
-  const template = await getPostExamSurvey();
+  const template = await getPreExamSurvey();
   let survey = await Survey.create({
     title: template.title,
     intro: template.intro,
@@ -188,6 +192,25 @@ const updatePostExamScale = asyncHandler(async (req, res) => {
 
 const resetPostExamScale = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await resetPostExamSurvey() });
+});
+
+// المقياس القبلي: نسخة واحدة يعدّلها المسؤول فتسري على كل روابط المقاييس القبلية
+const preScalePayload = async (data) => ({ ...data, linkCount: await Survey.countDocuments() });
+
+const getPreExamScale = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await preScalePayload(await getPreExamSurvey()) });
+});
+
+const updatePreExamScale = asyncHandler(async (req, res) => {
+  const saved = await savePreExamSurvey(req.body || {});
+  const appliedTo = await applyScaleToAllSurveys(saved);
+  res.json({ success: true, data: { ...(await preScalePayload(saved)), appliedTo } });
+});
+
+const resetPreExamScale = asyncHandler(async (req, res) => {
+  const saved = await resetPreExamSurvey();
+  const appliedTo = await applyScaleToAllSurveys(saved);
+  res.json({ success: true, data: { ...(await preScalePayload(saved)), appliedTo } });
 });
 
 const setActive = asyncHandler(async (req, res) => {
@@ -347,6 +370,9 @@ module.exports = {
   getPostExamScale,
   updatePostExamScale,
   resetPostExamScale,
+  getPreExamScale,
+  updatePreExamScale,
+  resetPreExamScale,
   listSurveys,
   getSurvey,
   getTemplate,

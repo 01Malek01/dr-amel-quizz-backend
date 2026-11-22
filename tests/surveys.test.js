@@ -376,7 +376,7 @@ describe('تعديل المقياس البعدي', () => {
     assert.equal(res.body.data.customized, false);
   });
 
-  test('المسؤول يعدّله، والطالب يراه في الاختبار، والقوالب الجديدة تبدأ منه', async () => {
+  test('المسؤول يعدّله، والطالب يراه في الاختبار', async () => {
     const res = await asAdmin('/surveys/post-exam-scale', {
       method: 'PUT',
       body: { title: 'مقياس بعدي معدّل', intro: 'تعليمات', items: ['عبارة بعدية 1', 'عبارة بعدية 2'] },
@@ -391,7 +391,7 @@ describe('تعديل المقياس البعدي', () => {
     assert.match(start.body.data.postSurvey.title, /مقياس بعدي معدّل/);
 
     const template = await asAdmin('/surveys/template');
-    assert.deepEqual(template.body.data.items, ['عبارة بعدية 1', 'عبارة بعدية 2']);
+    assert.deepEqual(template.body.data.items, POST_EXAM_SURVEY.items, 'المقياس القبلي مستقل عن البعدي');
   });
 
   test('قيم غير صالحة ترفض', async () => {
@@ -414,5 +414,102 @@ describe('تعديل المقياس البعدي', () => {
     const res = await asAdmin('/surveys/post-exam-scale', { method: 'DELETE' });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.data.items, POST_EXAM_SURVEY.items);
+  });
+});
+
+describe('تعديل المقياس القبلي لكل الروابط', () => {
+  let linkA;
+  let linkB;
+  let codeA;
+  let keptId;
+
+  before(async () => {
+    const a = await makeFeedbackExam({ questionCount: 1, code: 'PREALL1' });
+    const b = await makeFeedbackExam({ questionCount: 1, code: 'PREALL2' });
+    const ra = await asAdmin('/surveys', { method: 'POST', body: { exam: String(a.exam._id) } });
+    const rb = await asAdmin('/surveys', { method: 'POST', body: { exam: String(b.exam._id) } });
+    linkA = ra.body.data._id;
+    codeA = ra.body.data.code;
+    linkB = rb.body.data._id;
+  });
+
+  test('المسؤول يقرأ المقياس القبلي الحالي وعدد الروابط', async () => {
+    const res = await asAdmin('/surveys/pre-exam-scale');
+    assert.equal(res.status, 200, res.body.message);
+    assert.deepEqual(res.body.data.items, POST_EXAM_SURVEY.items);
+    assert.equal(res.body.data.customized, false);
+    assert.ok(res.body.data.linkCount >= 2);
+  });
+
+  test('الحفظ يسري على كل الروابط ويحتفظ بمعرّف العبارة التي لم يتغير نصها', async () => {
+    const before = (await asAdmin(`/surveys/${linkA}`)).body.data.questions;
+    keptId = String(before[2]._id);
+
+    // الطالب يجيب عن الرابط أ قبل التعديل
+    const pub = await request(`/survey/${codeA}/questions`, { token: users.studentToken });
+    const top = pub.body.data.questions[0].choices.find((c) => c.score === 5)._id;
+    const answered = await request(`/survey/${codeA}/submit`, {
+      method: 'POST',
+      token: users.studentToken,
+      body: { answers: pub.body.data.questions.map((q) => ({ questionId: q._id, choiceId: top })) },
+    });
+    assert.equal(answered.status, 201, answered.body.message);
+
+    const items = ['عبارة قبلية عامة جديدة', POST_EXAM_SURVEY.items[2]];
+    const res = await asAdmin('/surveys/pre-exam-scale', {
+      method: 'PUT',
+      body: { title: 'مقياس قبلي عام', intro: 'تعليمات قبلية', items },
+    });
+    assert.equal(res.status, 200, res.body.message);
+    assert.equal(res.body.data.customized, true);
+    assert.ok(res.body.data.appliedTo >= 2);
+
+    for (const id of [linkA, linkB]) {
+      const link = (await asAdmin(`/surveys/${id}`)).body.data;
+      assert.equal(link.title, 'مقياس قبلي عام');
+      assert.equal(link.intro, 'تعليمات قبلية');
+      assert.deepEqual(link.questions.map((q) => q.text), items);
+    }
+    const afterA = (await asAdmin(`/surveys/${linkA}`)).body.data.questions;
+    assert.equal(String(afterA[1]._id), keptId, 'العبارة التي لم يتغير نصها تحتفظ بمعرّفها');
+
+    const results = await asAdmin(`/surveys/${linkA}/results`);
+    assert.equal(results.body.data.summary.finalResult, 5, 'النتيجة السابقة لم تتغير');
+    assert.equal(results.body.data.summary.itemCount, N);
+  });
+
+  test('الروابط الجديدة تبدأ من المقياس القبلي المعدّل', async () => {
+    const template = await asAdmin('/surveys/template');
+    assert.deepEqual(template.body.data.items, ['عبارة قبلية عامة جديدة', POST_EXAM_SURVEY.items[2]]);
+    const c = await makeFeedbackExam({ questionCount: 1, code: 'PREALL3' });
+    const created = await asAdmin('/surveys', { method: 'POST', body: { exam: String(c.exam._id) } });
+    assert.equal(created.body.data.title, 'مقياس قبلي عام');
+    assert.equal(created.body.data.questionCount, 2);
+  });
+
+  test('قيم غير صالحة ترفض ولا تغيّر الروابط', async () => {
+    for (const body of [{ title: 'ع', items: [] }, { title: '', items: ['أ'] }, { title: 'ع', items: ['أ', 'أ'] }]) {
+      assert.equal((await asAdmin('/surveys/pre-exam-scale', { method: 'PUT', body })).status, 400, JSON.stringify(body));
+    }
+    const link = (await asAdmin(`/surveys/${linkB}`)).body.data;
+    assert.equal(link.questionCount, 2);
+  });
+
+  test('الطالب لا يقرأ ولا يعدّل المقياس القبلي', async () => {
+    assert.equal((await request('/surveys/pre-exam-scale', { token: users.studentToken })).status, 403);
+    const res = await request('/surveys/pre-exam-scale', {
+      method: 'PUT',
+      token: users.studentToken,
+      body: { title: 'ع', items: ['تلاعب'] },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('الاستعادة تعيد العبارات الافتراضية لكل الروابط', async () => {
+    const res = await asAdmin('/surveys/pre-exam-scale', { method: 'DELETE' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.data.items, POST_EXAM_SURVEY.items);
+    const link = (await asAdmin(`/surveys/${linkB}`)).body.data;
+    assert.deepEqual(link.questions.map((q) => q.text), POST_EXAM_SURVEY.items);
   });
 });

@@ -3,6 +3,7 @@ const Setting = require('../models/Setting');
 const { POST_EXAM_SURVEY } = require('../constants');
 
 const POST_EXAM_KEY = 'postExamSurvey';
+const PRE_EXAM_KEY = 'preExamSurvey';
 
 const MAX_ITEMS = 100;
 const MAX_ITEM_LENGTH = 600;
@@ -43,43 +44,58 @@ const normalizeScaleInput = ({ title, intro, items }, { requireTitle = true } = 
   return { title: cleanTitle, intro: cleanIntro, items: cleanItems };
 };
 
-// المقياس البعدي الحالي: ما حفظه المسؤول، أو العبارات الافتراضية إن لم يعدّلها بعد
-const getPostExamSurvey = async () => {
-  let saved = null;
-  try {
-    const raw = await Setting.get(POST_EXAM_KEY);
-    saved = raw ? JSON.parse(raw) : null;
-  } catch {
-    saved = null;
-  }
-  const items = Array.isArray(saved?.items) && saved.items.length > 0 ? saved.items : POST_EXAM_SURVEY.items;
-  return {
-    title: saved?.title || POST_EXAM_SURVEY.title,
-    intro: typeof saved?.intro === 'string' ? saved.intro : POST_EXAM_SURVEY.intro,
-    items,
-    choices: POST_EXAM_SURVEY.choices,
-    customized: !!saved,
+/*
+ * مقياس عام محفوظ في الإعدادات: ما حفظه المسؤول، أو الافتراضي إن لم يعدّله بعد.
+ * المقياس البعدي (بعد نتيجة كل اختبار تغذية راجعة) والمقياس القبلي (روابط المقاييس
+ * القبلية كلها) يعملان بالطريقة نفسها.
+ */
+const scaleSetting = (key, defaults) => {
+  const get = async () => {
+    let saved = null;
+    try {
+      const raw = await Setting.get(key);
+      saved = raw ? JSON.parse(raw) : null;
+    } catch {
+      saved = null;
+    }
+    const items = Array.isArray(saved?.items) && saved.items.length > 0 ? saved.items : defaults.items;
+    return {
+      title: saved?.title || defaults.title,
+      intro: typeof saved?.intro === 'string' ? saved.intro : defaults.intro,
+      items,
+      choices: defaults.choices,
+      customized: !!saved,
+    };
   };
+
+  const save = async (input) => {
+    const clean = normalizeScaleInput(input);
+    await Setting.findOneAndUpdate(
+      { key },
+      { value: JSON.stringify({ title: clean.title, intro: clean.intro, items: clean.items.map((it) => it.text) }) },
+      { upsert: true }
+    );
+    return get();
+  };
+
+  const reset = async () => {
+    await Setting.deleteOne({ key });
+    return get();
+  };
+
+  return { get, save, reset };
 };
 
-const savePostExamSurvey = async (input) => {
-  const clean = normalizeScaleInput(input);
-  await Setting.findOneAndUpdate(
-    { key: POST_EXAM_KEY },
-    { value: JSON.stringify({ title: clean.title, intro: clean.intro, items: clean.items.map((it) => it.text) }) },
-    { upsert: true }
-  );
-  return getPostExamSurvey();
-};
-
-const resetPostExamSurvey = async () => {
-  await Setting.deleteOne({ key: POST_EXAM_KEY });
-  return getPostExamSurvey();
-};
+const postExam = scaleSetting(POST_EXAM_KEY, POST_EXAM_SURVEY);
+// المقياس القبلي يبدأ افتراضيًا بعبارات المقياس البعدي الأصلية نفسها
+const preExam = scaleSetting(PRE_EXAM_KEY, POST_EXAM_SURVEY);
 
 module.exports = {
   normalizeScaleInput,
-  getPostExamSurvey,
-  savePostExamSurvey,
-  resetPostExamSurvey,
+  getPostExamSurvey: postExam.get,
+  savePostExamSurvey: postExam.save,
+  resetPostExamSurvey: postExam.reset,
+  getPreExamSurvey: preExam.get,
+  savePreExamSurvey: preExam.save,
+  resetPreExamSurvey: preExam.reset,
 };
