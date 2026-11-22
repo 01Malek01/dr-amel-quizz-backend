@@ -8,6 +8,9 @@ const {
   setActive,
   deleteSurvey,
   getResults,
+  getPostExamScale,
+  updatePostExamScale,
+  resetPostExamScale,
 } = require('../controllers/survey.controller');
 const { protect, adminOnly } = require('../middleware/auth');
 
@@ -17,6 +20,10 @@ router.use(protect, adminOnly);
 
 router.get('/', listSurveys);
 router.get('/template', getTemplate);
+// قبل '/:id' حتى لا يُقرأ 'post-exam-scale' كمعرّف
+router.get('/post-exam-scale', getPostExamScale);
+router.put('/post-exam-scale', updatePostExamScale);
+router.delete('/post-exam-scale', resetPostExamScale);
 router.post('/', createSurvey);
 router.get('/:id', getSurvey);
 router.put('/:id', updateSurvey);

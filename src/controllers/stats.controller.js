@@ -1,6 +1,7 @@
 const { ApiError } = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
-const { FEEDBACK_TYPE_LABELS, POST_EXAM_SURVEY, USEFULNESS_SURVEY } = require('../constants');
+const { FEEDBACK_TYPE_LABELS, USEFULNESS_SURVEY } = require('../constants');
+const { getPostExamSurvey } = require('../services/scaleDefinition.service');
 const User = require('../models/User');
 const Group = require('../models/Group');
 const Exam = require('../models/Exam');
@@ -463,7 +464,8 @@ const scaleResultsFor = (Model, definition) =>
     .sort({ submittedAt: -1 });
 
   const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-  const { items, choices } = definition;
+  // ثابت، أو دالة تقرأ المقياس الحالي (المقياس البعدي يعدّله المسؤول)
+  const { items, choices } = typeof definition === 'function' ? await definition() : definition;
   const scores = choices.map((c) => c.score);
 
   /*
@@ -533,7 +535,7 @@ const scaleResultsFor = (Model, definition) =>
   });
 });
 
-const postSurveyResults = scaleResultsFor(PostExamSurvey, POST_EXAM_SURVEY);
+const postSurveyResults = scaleResultsFor(PostExamSurvey, getPostExamSurvey);
 const usefulnessResults = scaleResultsFor(UsefulnessSurvey, USEFULNESS_SURVEY);
 
 /*

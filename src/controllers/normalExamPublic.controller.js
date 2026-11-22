@@ -11,6 +11,15 @@ const {
   questionCountFor,
 } = require('../services/normalExam.service');
 
+/*
+ * ما يراه الطالب من نتيجته. إن أخفى المسؤول النتيجة يصله تأكيد التسليم فقط:
+ * تُحذف الدرجة من الرد نفسه، لا من العرض وحده، فلا تظهر في أدوات المطوّر.
+ */
+const studentView = (exam, full) =>
+  exam.showResult === false
+    ? { resultId: full.resultId, examTitle: full.examTitle, submittedAt: full.submittedAt, hidden: true }
+    : full;
+
 const getMeta = asyncHandler(async (req, res) => {
   const exam = await NormalExam.findOne({ code: req.params.code });
   if (!exam) throw new ApiError(404, 'الاختبار غير موجود. تحقق من الرابط أو راجع المسؤول.');
@@ -35,7 +44,7 @@ const getMeta = asyncHandler(async (req, res) => {
       startsAt: exam.startsAt,
       endsAt: exam.endsAt,
       myResult: mine
-        ? {
+        ? studentView(exam, {
             resultId: mine._id,
             examTitle: exam.title,
             correctCount: mine.correctCount,
@@ -45,7 +54,7 @@ const getMeta = asyncHandler(async (req, res) => {
             totalGrade: mine.totalGrade,
             percentage: mine.totalGrade ? Math.round((mine.grade / mine.totalGrade) * 100) : 0,
             submittedAt: mine.submittedAt,
-          }
+          })
         : null,
     },
   });
@@ -148,7 +157,7 @@ const submit = asyncHandler(async (req, res) => {
 
   res.status(201).json({
     success: true,
-    data: {
+    data: studentView(exam, {
       resultId: result._id,
       examTitle: exam.title,
       correctCount,
@@ -158,7 +167,7 @@ const submit = asyncHandler(async (req, res) => {
       totalGrade: exam.totalGrade,
       percentage: exam.totalGrade ? Math.round((grade / exam.totalGrade) * 100) : 0,
       submittedAt: result.submittedAt,
-    },
+    }),
   });
 });
 

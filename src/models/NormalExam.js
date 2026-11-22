@@ -12,6 +12,8 @@ const normalExamSchema = new mongoose.Schema(
     isActive: { type: Boolean, default: false },
     // يسمح للطالب بترك أسئلة بلا إجابة (تُحسب خطأ)
     allowSkip: { type: Boolean, default: false },
+    // هل يرى الطالب درجته بعد التسليم؟ إن كانت false يرى تأكيد التسليم فقط
+    showResult: { type: Boolean, default: true },
     startsAt: { type: Date, default: null },
     endsAt: { type: Date, default: null },
     code: { type: String, unique: true, sparse: true },

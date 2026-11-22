@@ -1,6 +1,7 @@
 const { ApiError } = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
-const { FEEDBACK_TYPE_LABELS, POST_EXAM_SURVEY, USEFULNESS_SURVEY } = require('../constants');
+const { FEEDBACK_TYPE_LABELS, USEFULNESS_SURVEY } = require('../constants');
+const { getPostExamSurvey } = require('../services/scaleDefinition.service');
 const Exam = require('../models/Exam');
 const Question = require('../models/Question');
 const Attempt = require('../models/Attempt');
@@ -47,8 +48,11 @@ const surveyPayload = (definition, title = definition.title) => ({
   choices: definition.choices,
 });
 
-const postSurveyPayload = () =>
-  surveyPayload(POST_EXAM_SURVEY, `المقياس البعدي — ${POST_EXAM_SURVEY.title}`);
+// المقياس البعدي كما حفظه المسؤول الآن
+const postSurveyPayload = async () => {
+  const definition = await getPostExamSurvey();
+  return surveyPayload(definition, `المقياس البعدي — ${definition.title}`);
+};
 
 const getMeta = asyncHandler(async (req, res) => {
   let exam = await findOpenExam(req.params.code, req.user);
@@ -218,7 +222,7 @@ const start = asyncHandler(async (req, res) => {
       usefulnessSurvey: surveyPayload(USEFULNESS_SURVEY),
       usefulnessDone,
       // إلزامي بعد عرض النتيجة، وبه تُسجَّل
-      postSurvey: postSurveyPayload(),
+      postSurvey: await postSurveyPayload(),
       postSurveyDone,
       // رأى نتيجته ولم يُجب عن المقياس البعدي: تعود الصفحة إلى النتيجة والمقياس
       questionsFinished: !!session.questionsFinishedAt,
@@ -554,7 +558,7 @@ const submitPostSurvey = asyncHandler(async (req, res) => {
 
   const outcome = await saveScale({
     Model: PostExamSurvey,
-    definition: POST_EXAM_SURVEY,
+    definition: await getPostExamSurvey(),
     session,
     userId: req.user._id,
     examId: exam._id,

@@ -62,7 +62,7 @@ const getNormalExam = asyncHandler(async (req, res) => {
 });
 
 const createNormalExam = asyncHandler(async (req, res) => {
-  const { title, description, totalGrade, startsAt, endsAt, allowSkip } = req.body;
+  const { title, description, totalGrade, startsAt, endsAt, allowSkip, showResult } = req.body;
 
   if (!title) throw new ApiError(400, 'عنوان الاختبار مطلوب');
   const grade = Number(totalGrade);
@@ -76,6 +76,7 @@ const createNormalExam = asyncHandler(async (req, res) => {
     startsAt: startsAt || null,
     endsAt: endsAt || null,
     allowSkip: !!allowSkip,
+    showResult: showResult === undefined ? true : !!showResult,
     createdBy: req.user._id,
   });
 
@@ -90,7 +91,7 @@ const updateNormalExam = asyncHandler(async (req, res) => {
   let exam = await NormalExam.findById(req.params.id);
   if (!exam) throw new ApiError(404, 'الاختبار غير موجود');
 
-  const { title, description, totalGrade, startsAt, endsAt, allowSkip } = req.body;
+  const { title, description, totalGrade, startsAt, endsAt, allowSkip, showResult } = req.body;
 
   if (title !== undefined) exam.title = String(title).trim();
   if (description !== undefined) exam.description = description;
@@ -100,6 +101,7 @@ const updateNormalExam = asyncHandler(async (req, res) => {
     exam.totalGrade = grade;
   }
   if (allowSkip !== undefined) exam.allowSkip = !!allowSkip;
+  if (showResult !== undefined) exam.showResult = !!showResult;
   if (startsAt !== undefined) exam.startsAt = startsAt || null;
   if (endsAt !== undefined) exam.endsAt = endsAt || null;
   assertValidWindow(exam.startsAt, exam.endsAt);

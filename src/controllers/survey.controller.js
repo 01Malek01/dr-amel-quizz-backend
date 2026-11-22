@@ -6,7 +6,12 @@ const SurveyQuestion = require('../models/SurveyQuestion');
 const SurveyResponse = require('../models/SurveyResponse');
 const Exam = require('../models/Exam');
 const User = require('../models/User');
-const { PREBUILT_SURVEY } = require('../constants');
+const {
+  normalizeScaleInput,
+  getPostExamSurvey,
+  savePostExamSurvey,
+  resetPostExamSurvey,
+} = require('../services/scaleDefinition.service');
 const {
   ensureCode,
   questionCountFor,
@@ -65,8 +70,8 @@ const getSurvey = asyncHandler(async (req, res) => {
   });
 });
 
-// المقياس ثابت: العنوان والتعليمات والبنود الثمانية والاختيارات ودرجاتها
-// محددة مسبقًا في PREBUILT_SURVEY. المسؤول يختار الاختبار المرتبط فقط.
+// رابط المقياس القبلي يبدأ بنسخة من المقياس البعدي الحالي، ثم يعدّل المسؤول عنوانه
+// وتعليماته وعباراته لكل رابط على حدة. الاختيارات ودرجاتها ثابتة.
 const assertExamHasNoSurvey = async (examId, excludeSurveyId = null) => {
   const query = { exam: examId };
   if (excludeSurveyId) query._id = { $ne: excludeSurveyId };
@@ -78,15 +83,8 @@ const assertExamHasNoSurvey = async (examId, excludeSurveyId = null) => {
 };
 
 const getTemplate = asyncHandler(async (req, res) => {
-  res.json({
-    success: true,
-    data: {
-      title: PREBUILT_SURVEY.title,
-      intro: PREBUILT_SURVEY.intro,
-      choices: PREBUILT_SURVEY.choices,
-      items: PREBUILT_SURVEY.items,
-    },
-  });
+  const { title, intro, choices, items } = await getPostExamSurvey();
+  res.json({ success: true, data: { title, intro, choices, items } });
 });
 
 const createSurvey = asyncHandler(async (req, res) => {
@@ -98,11 +96,12 @@ const createSurvey = asyncHandler(async (req, res) => {
 
   await assertExamHasNoSurvey(examDoc._id);
 
+  const template = await getPostExamSurvey();
   let survey = await Survey.create({
-    title: PREBUILT_SURVEY.title,
-    intro: PREBUILT_SURVEY.intro,
+    title: template.title,
+    intro: template.intro,
     exam: examDoc._id,
-    choices: PREBUILT_SURVEY.choices.map((c) => ({ label: c.label, score: c.score })),
+    choices: template.choices.map((c) => ({ label: c.label, score: c.score })),
     isPredefined: true,
     isActive: true,
     createdBy: req.user._id,
@@ -111,7 +110,7 @@ const createSurvey = asyncHandler(async (req, res) => {
   survey = await ensureCode(survey);
   await survey.save();
 
-  await saveQuestions(survey._id, PREBUILT_SURVEY.items.map((text) => ({ _id: null, text })));
+  await saveQuestions(survey._id, template.items.map((text) => ({ _id: null, text })));
 
   const questionCount = await questionCountFor(survey._id);
   res.status(201).json({
@@ -125,24 +124,70 @@ const createSurvey = asyncHandler(async (req, res) => {
   });
 });
 
-// التعديل الوحيد المسموح: تغيير الاختبار المرتبط
+/*
+ * تعديل رابط المقياس: الاختبار المرتبط، و/أو العنوان والتعليمات والعبارات.
+ * كل حقل اختياري. يُتحقق من كل شيء قبل أي حفظ.
+ */
 const updateSurvey = asyncHandler(async (req, res) => {
   let survey = await Survey.findById(req.params.id);
   if (!survey) throw new ApiError(404, 'المقياس غير موجود');
 
-  const { exam } = req.body;
-  if (!exam) throw new ApiError(400, 'اختر الاختبار المرتبط بهذا المقياس');
+  const { exam, title, intro, items } = req.body;
+  if (exam === undefined && items === undefined && title === undefined && intro === undefined) {
+    throw new ApiError(400, 'لا يوجد ما يُحفظ');
+  }
 
-  const examDoc = await Exam.findById(exam);
-  if (!examDoc) throw new ApiError(404, 'الاختبار غير موجود');
+  let examDoc = null;
+  if (exam !== undefined) {
+    if (!exam) throw new ApiError(400, 'اختر الاختبار المرتبط بهذا المقياس');
+    examDoc = await Exam.findById(exam);
+    if (!examDoc) throw new ApiError(404, 'الاختبار غير موجود');
+    await assertExamHasNoSurvey(examDoc._id, survey._id);
+  }
 
-  await assertExamHasNoSurvey(examDoc._id, survey._id);
+  let content = null;
+  if (items !== undefined || title !== undefined || intro !== undefined) {
+    const current = await SurveyQuestion.find({ survey: survey._id }).sort({ order: 1 });
+    content = normalizeScaleInput({
+      title: title !== undefined ? title : survey.title,
+      intro: intro !== undefined ? intro : survey.intro,
+      items: items !== undefined ? items : current.map((q) => ({ _id: q._id, text: q.text })),
+    });
+  }
 
-  survey.exam = examDoc._id;
+  if (examDoc) survey.exam = examDoc._id;
+  if (content) {
+    survey.title = content.title;
+    survey.intro = content.intro;
+    if (items !== undefined) await saveQuestions(survey._id, content.items);
+  }
   survey = await ensureCode(survey);
   await survey.save();
 
-  res.json({ success: true, data: { ...survey.toObject(), examTitle: examDoc.title } });
+  const populated = await Survey.findById(survey._id).populate('exam', 'title');
+  const questions = await SurveyQuestion.find({ survey: survey._id }).sort({ order: 1 });
+  res.json({
+    success: true,
+    data: {
+      ...populated.toObject(),
+      examTitle: populated.exam?.title || 'محذوف',
+      questionCount: questions.length,
+      questions,
+    },
+  });
+});
+
+// المقياس البعدي (بعد كل اختبار تغذية راجعة): يعدّله المسؤول لكل الاختبارات
+const getPostExamScale = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await getPostExamSurvey() });
+});
+
+const updatePostExamScale = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await savePostExamSurvey(req.body || {}) });
+});
+
+const resetPostExamScale = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await resetPostExamSurvey() });
 });
 
 const setActive = asyncHandler(async (req, res) => {
@@ -299,6 +344,9 @@ const getResults = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  getPostExamScale,
+  updatePostExamScale,
+  resetPostExamScale,
   listSurveys,
   getSurvey,
   getTemplate,

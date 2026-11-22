@@ -667,3 +667,48 @@ describe('صفحة الاختبار لا تعرض زر البدء لمن أدّ�
     assert.equal((await request(`/normal-exam/${code}`)).body.data.myResult, null, 'زائر بلا تسجيل دخول');
   });
 });
+
+describe('إخفاء نتيجة الاختبار التحصيلي عن الطالب', () => {
+  test('عند الإخفاء: لا درجة في رد التسليم ولا في صفحة الاختبار، والمسؤول يراها', async () => {
+    const created = await asAdmin('/normal-exams', {
+      method: 'POST',
+      body: { title: 'اختبار بنتيجة مخفية', totalGrade: 10, showResult: false },
+    });
+    assert.equal(created.body.data.showResult, false);
+    const examIdHidden = created.body.data._id;
+    const code = created.body.data.code;
+    const qs = (
+      await asAdmin(`/normal-exams/${examIdHidden}/questions`, {
+        method: 'PUT',
+        body: { questions: [{ _id: null, text: 'س', options: [{ text: 'صحيحة', isCorrect: true }, { text: 'خاطئة', isCorrect: false }] }] },
+      })
+    ).body.data;
+    await asAdmin(`/normal-exams/${examIdHidden}/active`, { method: 'POST', body: { active: true } });
+
+    await asAdmin('/users', { method: 'POST', body: { name: 'طالب النتيجة المخفية', nationalId: '63000001', password: 'pass1234', role: 'student' } });
+    const token = (await request('/auth/login', { method: 'POST', body: { identifier: '63000001', password: 'pass1234' } })).body.token;
+
+    const submitted = await request(`/normal-exam/${code}/submit`, {
+      method: 'POST',
+      token,
+      body: { answers: [{ questionId: String(qs[0]._id), optionId: String(qs[0].options[0]._id) }] },
+    });
+    assert.equal(submitted.status, 201, submitted.body.message);
+    assert.equal(submitted.body.data.hidden, true);
+    for (const field of ['grade', 'percentage', 'correctCount', 'totalGrade']) {
+      assert.equal(submitted.body.data[field], undefined, `${field} لا يصل إلى الطالب`);
+    }
+
+    const meta = await request(`/normal-exam/${code}`, { token });
+    assert.equal(meta.body.data.myResult.hidden, true);
+    assert.equal(meta.body.data.myResult.grade, undefined);
+
+    const admin = await asAdmin(`/normal-exams/${examIdHidden}/results`);
+    assert.equal(admin.body.data.results[0].grade, 10, 'المسؤول يرى الدرجة');
+
+    // إظهارها لاحقًا يكشفها للطالب
+    await asAdmin(`/normal-exams/${examIdHidden}`, { method: 'PUT', body: { showResult: true } });
+    const shown = await request(`/normal-exam/${code}`, { token });
+    assert.equal(shown.body.data.myResult.grade, 10);
+  });
+});

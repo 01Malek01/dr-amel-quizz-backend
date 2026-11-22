@@ -45,26 +45,35 @@ const sanitizeQuestions = (questions, choices) =>
     })),
   }));
 
+/*
+ * يحفظ عبارات مقياس الرابط كاملة. تُتحقق كلها قبل أي كتابة، ويُحتفظ بمعرّف العبارة
+ * غير المحذوفة (فالإجابات السابقة تشير إليه). المعرّف المكرر أو الغريب عن هذا
+ * المقياس يصبح عبارة جديدة. النتائج السابقة لا تتأثر: تُحسب من المجموع المحفوظ معها.
+ */
 const saveQuestions = async (surveyId, questions) => {
-  if (!Array.isArray(questions) || questions.length === 0) {
-    await SurveyQuestion.deleteMany({ survey: surveyId });
-    return [];
-  }
-
-  const saved = [];
-  for (const [index, raw] of questions.entries()) {
-    const text = String(raw.text || '').trim();
+  const items = (questions || []).map((raw, index) => {
+    const text = String((raw && raw.text) || '').trim();
     if (!text) throw new ApiError(400, `البند ${index + 1} بدون نص`);
+    return { id: raw && raw._id ? String(raw._id) : '', text };
+  });
 
-    if (raw._id && String(raw._id).length === 24) {
-      await SurveyQuestion.updateOne({ _id: raw._id, survey: surveyId }, { order: index, text });
-      saved.push(await SurveyQuestion.findById(raw._id));
-      continue;
+  const existing = new Set(
+    (await SurveyQuestion.find({ survey: surveyId }).select('_id')).map((q) => String(q._id))
+  );
+  const claimed = new Set();
+  const keptIds = [];
+
+  for (const [index, item] of items.entries()) {
+    if (/^[0-9a-f]{24}$/i.test(item.id) && existing.has(item.id) && !claimed.has(item.id)) {
+      claimed.add(item.id);
+      await SurveyQuestion.updateOne({ _id: item.id, survey: surveyId }, { order: index, text: item.text });
+      keptIds.push(item.id);
+    } else {
+      const created = await SurveyQuestion.create({ survey: surveyId, order: index, text: item.text });
+      keptIds.push(created._id);
     }
-    saved.push(await SurveyQuestion.create({ survey: surveyId, order: index, text }));
   }
 
-  const keptIds = saved.map((q) => q._id);
   await SurveyQuestion.deleteMany({ survey: surveyId, _id: { $nin: keptIds } });
   return SurveyQuestion.find({ survey: surveyId }).sort({ order: 1 });
 };
