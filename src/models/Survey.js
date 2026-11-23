@@ -36,6 +36,9 @@ const surveySchema = new mongoose.Schema(
       },
     },
     isActive: { type: Boolean, default: false },
+    // موعد اختياري: لا يُجاب عن المقياس قبل startsAt ولا بعد endsAt
+    startsAt: { type: Date, default: null },
+    endsAt: { type: Date, default: null },
     isPredefined: { type: Boolean, default: false },
     code: { type: String, unique: true, sparse: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

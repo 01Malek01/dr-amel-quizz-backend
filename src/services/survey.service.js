@@ -3,6 +3,7 @@ const { generateExamCode } = require('../utils/code');
 const Survey = require('../models/Survey');
 const SurveyQuestion = require('../models/SurveyQuestion');
 const SurveyResponse = require('../models/SurveyResponse');
+const { fmtArDate } = require('./normalExam.service');
 
 const computeResult = ({ totalScore, questionCount }) => {
   if (!questionCount) return 0;
@@ -17,18 +18,33 @@ const ensureCode = async (survey) => {
   return survey;
 };
 
+/*
+ * هل يُجاب عن المقياس الآن؟ مفعّل، وداخل موعده إن حُدد له موعد.
+ * reason: 'inactive' | 'notStarted' | 'ended' | null
+ */
+const availabilityOf = (survey, now = Date.now()) => {
+  if (!survey.isActive) return { available: false, reason: 'inactive' };
+  if (survey.startsAt && now < new Date(survey.startsAt).getTime()) return { available: false, reason: 'notStarted' };
+  if (survey.endsAt && now > new Date(survey.endsAt).getTime()) return { available: false, reason: 'ended' };
+  return { available: true, reason: null };
+};
+
+const unavailableMessage = (survey, reason) => {
+  if (reason === 'notStarted') return `لم يبدأ هذا المقياس بعد. يبدأ ${fmtArDate(survey.startsAt)}.`;
+  if (reason === 'ended') return `انتهى وقت هذا المقياس (${fmtArDate(survey.endsAt)}).`;
+  return 'هذا المقياس غير متاح حاليًا.';
+};
+
+const myStandaloneResponse = (survey, user) =>
+  SurveyResponse.findOne({ survey: survey._id, user: user._id, source: 'standalone' });
+
+// إجابة واحدة لكل طالب: من أجاب لا يعيد، ولو كان المقياس ما زال مفتوحًا
 const assertCanAnswer = async (req, survey) => {
-  if (!survey.isActive) {
-    throw new ApiError(403, 'هذا المقياس غير متاح حاليًا.');
+  if (await myStandaloneResponse(survey, req.user)) {
+    throw new ApiError(409, 'لقد أجبت على هذا المقياس من قبل، ولا يمكن الإجابة مرة أخرى.');
   }
-  const existing = await SurveyResponse.findOne({
-    survey: survey._id,
-    user: req.user._id,
-    source: 'standalone',
-  });
-  if (existing) {
-    throw new ApiError(409, 'لقد أجبت على هذا المقياس من قبل.');
-  }
+  const { available, reason } = availabilityOf(survey);
+  if (!available) throw new ApiError(403, unavailableMessage(survey, reason));
 };
 
 const questionCountFor = async (surveyId) => SurveyQuestion.countDocuments({ survey: surveyId });
@@ -79,6 +95,9 @@ const saveQuestions = async (surveyId, questions) => {
 };
 
 module.exports = {
+  availabilityOf,
+  unavailableMessage,
+  myStandaloneResponse,
   computeResult,
   ensureCode,
   assertCanAnswer,

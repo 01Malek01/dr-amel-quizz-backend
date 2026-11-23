@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 
 const { boot, shutdown, client, makeUsers, makeFeedbackExam, MISSING_ID } = require('./helpers');
 const SurveyResponse = require('../src/models/SurveyResponse');
+const User = require('../src/models/User');
+const { signToken } = require('../src/utils/jwt');
 const { POST_EXAM_SURVEY } = require('../src/constants');
 
 // رابط المقياس القبلي يبدأ بنسخة من المقياس البعدي
@@ -15,11 +17,19 @@ let surveyId;
 let surveyCode;
 let itemIds = [];
 let choiceIds = [];
+let otherToken; // طالب ثانٍ لم يُجب عن شيء بعد
 
 before(async () => {
   request = client(await boot('dq_test_surveys'));
   users = await makeUsers();
   fixture = await makeFeedbackExam({ questionCount: 2, code: 'SVEXAM1' });
+  const other = await User.create({
+    name: 'طالب ثانٍ',
+    username: 'surveystudent2',
+    password: 'pass1234',
+    role: 'student',
+  });
+  otherToken = signToken(other);
 });
 
 after(shutdown);
@@ -279,10 +289,14 @@ describe('نتائج الرابط', () => {
 });
 
 describe('إيقاف الرابط وحذفه', () => {
-  test('الرابط المعطّل يرفض الإجابة', async () => {
+  test('الرابط المعطّل يرفض الإجابة، ومن أجاب يُخبَر بذلك', async () => {
     await asAdmin(`/surveys/${surveyId}/active`, { method: 'POST', body: { active: false } });
-    const res = await request(`/survey/${surveyCode}/questions`, { token: users.studentToken });
+    const res = await request(`/survey/${surveyCode}/questions`, { token: otherToken });
     assert.equal(res.status, 403);
+    const answered = await request(`/survey/${surveyCode}/questions`, { token: users.studentToken });
+    assert.equal(answered.status, 200);
+    assert.equal(answered.body.data.alreadyAnswered, true);
+    assert.equal(answered.body.data.questions.length, 0, 'لا تُرسل العبارات لمن أجاب');
   });
 
   test('الحذف يزيل المقياس ونتائجه ويحرّر الاختبار لرابط جديد', async () => {
@@ -514,5 +528,111 @@ describe('مقاييس قبلية متعددة بعبارات مختلفة', () 
     const res = await asAdmin('/surveys/pre-exam-scale');
     assert.ok([400, 404].includes(res.status), String(res.status));
     assert.equal((await asAdmin('/surveys/pre-exam-scale', { method: 'PUT', body: { title: 'ع', items: ['أ'] } })).status >= 400, true);
+  });
+});
+
+describe('موعد المقياس وعدم الإعادة', () => {
+  let sv;
+  const HOUR = 3600 * 1000;
+  const iso = (ms) => new Date(Date.now() + ms).toISOString();
+
+  before(async () => {
+    sv = (await asAdmin('/surveys', {
+      method: 'POST',
+      body: { title: 'مقياس بموعد', items: ['عبارة 1', 'عبارة 2'], startsAt: iso(HOUR), endsAt: iso(2 * HOUR) },
+    })).body.data;
+  });
+
+  const answerAll = async (token) => {
+    const pub = await request(`/survey/${sv.code}/questions`, { token });
+    if (pub.status !== 200 || pub.body.data.alreadyAnswered) return pub;
+    const choice = pub.body.data.questions[0].choices.find((c) => c.score === 4)._id;
+    return request(`/survey/${sv.code}/submit`, {
+      method: 'POST',
+      token,
+      body: { answers: pub.body.data.questions.map((q) => ({ questionId: q._id, choiceId: choice })) },
+    });
+  };
+
+  test('يُحفظ الموعد عند الإنشاء، وموعد نهاية قبل البداية يرفض', async () => {
+    assert.ok(sv.startsAt && sv.endsAt);
+    const bad = await asAdmin('/surveys', {
+      method: 'POST',
+      body: { items: ['أ'], startsAt: iso(2 * HOUR), endsAt: iso(HOUR) },
+    });
+    assert.equal(bad.status, 400);
+    const badEdit = await asAdmin(`/surveys/${sv._id}`, { method: 'PUT', body: { endsAt: iso(-HOUR) } });
+    assert.equal(badEdit.status, 400, 'النهاية قبل البداية المحفوظة');
+  });
+
+  test('قبل البداية: الصفحة تقول متى يبدأ، والعبارات والتسليم مرفوضان', async () => {
+    const meta = await request(`/survey/${sv.code}`);
+    assert.equal(meta.body.data.available, false);
+    assert.equal(meta.body.data.unavailableReason, 'notStarted');
+    assert.match(meta.body.data.unavailableMessage, /لم يبدأ/);
+    assert.equal((await request(`/survey/${sv.code}/questions`, { token: otherToken })).status, 403);
+    const submit = await request(`/survey/${sv.code}/submit`, { method: 'POST', token: otherToken, body: { answers: [] } });
+    assert.equal(submit.status, 403);
+  });
+
+  test('داخل الموعد: يجيب الطالب مرة واحدة فقط', async () => {
+    const open = await asAdmin(`/surveys/${sv._id}`, { method: 'PUT', body: { startsAt: iso(-HOUR) } });
+    assert.equal(open.status, 200, open.body.message);
+    assert.equal(open.body.data.startsAt !== null, true);
+
+    const first = await answerAll(otherToken);
+    assert.equal(first.status, 201, first.body.message);
+
+    const meta = await request(`/survey/${sv.code}`, { token: otherToken });
+    assert.ok(meta.body.data.myResponse, 'الصفحة تعرف أنه أجاب');
+    assert.equal((await request(`/survey/${sv.code}`)).body.data.myResponse, null, 'الزائر لا يرى ذلك');
+
+    const again = await request(`/survey/${sv.code}/questions`, { token: otherToken });
+    assert.equal(again.body.data.alreadyAnswered, true);
+    const pub = await request(`/survey/${sv.code}/questions`, { token: users.studentToken });
+    const choice = pub.body.data.questions[0].choices[0]._id;
+    const body = { answers: pub.body.data.questions.map((q) => ({ questionId: q._id, choiceId: choice })) };
+    const resubmit = await request(`/survey/${sv.code}/submit`, { method: 'POST', token: otherToken, body });
+    assert.equal(resubmit.status, 409);
+  });
+
+  test('تسليمان متزامنان من طالب واحد يُسجَّل أحدهما فقط', async () => {
+    const pub = await request(`/survey/${sv.code}/questions`, { token: users.studentToken });
+    const choice = pub.body.data.questions[0].choices[0]._id;
+    const body = { answers: pub.body.data.questions.map((q) => ({ questionId: q._id, choiceId: choice })) };
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => request(`/survey/${sv.code}/submit`, { method: 'POST', token: users.studentToken, body }))
+    );
+    assert.equal(results.filter((r) => r.status === 201).length, 1, results.map((r) => r.status).join(','));
+    assert.ok(results.every((r) => r.status === 201 || r.status === 409));
+    assert.equal(await SurveyResponse.countDocuments({ survey: sv._id, user: users.student._id }), 1);
+  });
+
+  test('النتائج تعرض درجة كل طالب في كل عبارة ونتيجة كل عبارة', async () => {
+    const res = (await asAdmin(`/surveys/${sv._id}/results`)).body.data;
+    assert.deepEqual(res.questions.map((q) => q.text), ['عبارة 1', 'عبارة 2']);
+    const qid = String(res.questions[0]._id);
+    assert.equal(res.results.length, 2);
+    res.results.forEach((r) => assert.ok(r.answers[qid] !== undefined));
+    const stat = res.itemStats[0];
+    assert.equal(stat.answered, 2);
+    assert.equal(stat.counts['4'], 1);
+    assert.equal(stat.counts['5'], 1);
+    assert.equal(stat.average, 4.5);
+  });
+
+  test('بعد النهاية: الصفحة تقول إنه انتهى، والتسليم مرفوض', async () => {
+    const ended = await asAdmin(`/surveys/${sv._id}`, { method: 'PUT', body: { startsAt: iso(-2 * HOUR), endsAt: iso(-HOUR) } });
+    assert.equal(ended.status, 200, ended.body.message);
+    const meta = await request(`/survey/${sv.code}`);
+    assert.equal(meta.body.data.unavailableReason, 'ended');
+    assert.match(meta.body.data.unavailableMessage, /انتهى/);
+    const list = (await asAdmin('/surveys')).body.data.find((x) => String(x._id) === String(sv._id));
+    assert.equal(list.reason, 'ended');
+
+    const clear = await asAdmin(`/surveys/${sv._id}`, { method: 'PUT', body: { startsAt: null, endsAt: null } });
+    assert.equal(clear.status, 200);
+    assert.equal(clear.body.data.startsAt, null);
+    assert.equal((await request(`/survey/${sv.code}`)).body.data.available, true, 'بلا موعد يعود متاحًا');
   });
 });

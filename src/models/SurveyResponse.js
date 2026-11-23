@@ -52,5 +52,10 @@ const surveyResponseSchema = new mongoose.Schema(
 
 surveyResponseSchema.index({ survey: 1, user: 1 });
 surveyResponseSchema.index({ survey: 1, session: 1, questionOrder: 1 });
+// إجابة واحدة لكل طالب عبر الرابط، حتى مع ضغطتين متزامنتين على «تسليم»
+surveyResponseSchema.index(
+  { survey: 1, user: 1 },
+  { unique: true, partialFilterExpression: { source: 'standalone' }, name: 'one_standalone_response' }
+);
 
 module.exports = mongoose.model('SurveyResponse', surveyResponseSchema);

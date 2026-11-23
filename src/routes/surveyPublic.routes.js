@@ -4,11 +4,11 @@ const {
   getQuestions,
   submit,
 } = require('../controllers/surveyPublic.controller');
-const { protect } = require('../middleware/auth');
+const { protect, optionalAuth } = require('../middleware/auth');
 
 const router = express.Router();
 
-router.get('/:code', getMeta);
+router.get('/:code', optionalAuth, getMeta);
 router.get('/:code/questions', protect, getQuestions);
 router.post('/:code/submit', protect, submit);
 

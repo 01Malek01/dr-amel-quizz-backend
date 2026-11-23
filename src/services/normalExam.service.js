@@ -164,6 +164,7 @@ const assertCanActivate = (exam) => {
 };
 
 module.exports = {
+  fmtArDate,
   isWithinDates,
   assertValidWindow,
   assertCanActivate,

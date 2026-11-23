@@ -14,7 +14,9 @@ const {
   resetPostExamSurvey,
 } = require('../services/scaleDefinition.service');
 const { POST_EXAM_SURVEY } = require('../constants');
+const { assertValidWindow } = require('../services/normalExam.service');
 const {
+  availabilityOf,
   ensureCode,
   questionCountFor,
   saveQuestions,
@@ -40,6 +42,7 @@ const listSurveys = asyncHandler(async (req, res) => {
         responseCount,
         examTitle: survey.exam?.title || '',
         link: survey.code ? `/survey/${survey.code}` : null,
+        ...availabilityOf(survey),
       };
     })
   );
@@ -67,6 +70,7 @@ const getSurvey = asyncHandler(async (req, res) => {
       questionCount: questions.length,
       responseCount,
       link: survey.code ? `/survey/${survey.code}` : null,
+      ...availabilityOf(survey),
       questions,
     },
   });
@@ -99,7 +103,7 @@ const getTemplate = asyncHandler(async (req, res) => {
 });
 
 const createSurvey = asyncHandler(async (req, res) => {
-  const { exam = null, title, intro, items } = req.body || {};
+  const { exam = null, title, intro, items, startsAt = null, endsAt = null } = req.body || {};
 
   // يُتحقق من كل شيء قبل الإنشاء؛ ما لم يُرسل يؤخذ من القالب
   const content = normalizeScaleInput({
@@ -108,11 +112,14 @@ const createSurvey = asyncHandler(async (req, res) => {
     items: items !== undefined ? items : DEFAULT_TEMPLATE.items,
   });
   const examDoc = await resolveExam(exam);
+  assertValidWindow(startsAt, endsAt);
 
   let survey = await Survey.create({
     title: content.title,
     intro: content.intro,
     exam: examDoc ? examDoc._id : null,
+    startsAt: startsAt || null,
+    endsAt: endsAt || null,
     choices: DEFAULT_TEMPLATE.choices.map((c) => ({ label: c.label, score: c.score })),
     isPredefined: true,
     isActive: true,
@@ -144,10 +151,17 @@ const updateSurvey = asyncHandler(async (req, res) => {
   let survey = await Survey.findById(req.params.id);
   if (!survey) throw new ApiError(404, 'المقياس غير موجود');
 
-  const { exam, title, intro, items } = req.body;
-  if (exam === undefined && items === undefined && title === undefined && intro === undefined) {
+  const { exam, title, intro, items, startsAt, endsAt } = req.body;
+  if (
+    [exam, items, title, intro, startsAt, endsAt].every((v) => v === undefined)
+  ) {
     throw new ApiError(400, 'لا يوجد ما يُحفظ');
   }
+
+  // الموعد: undefined = بلا تغيير · null = بلا موعد
+  const nextStart = startsAt !== undefined ? startsAt || null : survey.startsAt;
+  const nextEnd = endsAt !== undefined ? endsAt || null : survey.endsAt;
+  assertValidWindow(nextStart, nextEnd);
 
   // exam: undefined = بلا تغيير · null أو '' = فك الربط · معرّف = ربط بهذا الاختبار
   const examDoc = exam !== undefined ? await resolveExam(exam) : undefined;
@@ -163,6 +177,8 @@ const updateSurvey = asyncHandler(async (req, res) => {
   }
 
   if (examDoc !== undefined) survey.exam = examDoc ? examDoc._id : null;
+  survey.startsAt = nextStart;
+  survey.endsAt = nextEnd;
   if (content) {
     survey.title = content.title;
     survey.intro = content.intro;
@@ -270,7 +286,26 @@ const getResults = asyncHandler(async (req, res) => {
     questionOrder: r.questionOrder ?? null,
     session: r.session ?? null,
     submittedAt: r.submittedAt,
+    // درجة الطالب في كل عبارة: { معرّف العبارة: الدرجة }
+    answers: Object.fromEntries((r.answers || []).map((a) => [String(a.question), a.score])),
   }));
+
+  // نتيجة كل عبارة من عبارات المقياس الحالية: متوسطها وعدد من اختار كل اختيار
+  const questions = await SurveyQuestion.find({ survey: survey._id }).sort({ order: 1 });
+  const itemStats = questions.map((q, index) => {
+    const id = String(q._id);
+    const counts = Object.fromEntries((survey.choices || []).map((c) => [String(c.score), 0]));
+    let sum = 0;
+    let answered = 0;
+    for (const row of data) {
+      const score = row.answers[id];
+      if (score === undefined) continue;
+      answered += 1;
+      sum += Number(score) || 0;
+      counts[String(score)] = (counts[String(score)] || 0) + 1;
+    }
+    return { questionId: id, number: index + 1, text: q.text, answered, average: answered ? round2(sum / answered) : 0, counts };
+  });
 
   // النتيجة النهائية = مجموع الدرجات ÷ عدد البنود المُجاب عنها
   const sumOf = (rows, key) => rows.reduce((acc, row) => acc + (Number(row[key]) || 0), 0);
@@ -329,6 +364,8 @@ const getResults = asyncHandler(async (req, res) => {
       },
       results: data,
       byStudent,
+      questions: questions.map((q) => ({ _id: q._id, text: q.text })),
+      itemStats,
       source: sourceScope,
       // مفاتيح مختصرة تستخدمها الواجهة مباشرة
       responseCount: allResponses.length,

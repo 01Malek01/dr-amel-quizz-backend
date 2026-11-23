@@ -4,6 +4,9 @@ const Survey = require('../models/Survey');
 const SurveyQuestion = require('../models/SurveyQuestion');
 const SurveyResponse = require('../models/SurveyResponse');
 const {
+  availabilityOf,
+  unavailableMessage,
+  myStandaloneResponse,
   computeResult,
   assertCanAnswer,
   questionCountFor,
@@ -15,6 +18,9 @@ const getMeta = asyncHandler(async (req, res) => {
   if (!survey) throw new ApiError(404, 'المقياس غير موجود. تحقق من الرابط أو راجع المسؤول.');
 
   const questionCount = await questionCountFor(survey._id);
+  const { available, reason } = availabilityOf(survey);
+  // طالب أجاب من قبل: تعرض الصفحة ذلك بدل زر «ابدأ المقياس»
+  const mine = req.user ? await myStandaloneResponse(survey, req.user) : null;
 
   res.json({
     success: true,
@@ -24,7 +30,12 @@ const getMeta = asyncHandler(async (req, res) => {
       code: survey.code,
       examTitle: survey.exam?.title || '',
       questionCount,
-      available: survey.isActive,
+      available,
+      unavailableReason: reason,
+      unavailableMessage: available ? null : unavailableMessage(survey, reason),
+      startsAt: survey.startsAt,
+      endsAt: survey.endsAt,
+      myResponse: mine ? { submittedAt: mine.submittedAt } : null,
     },
   });
 });
@@ -33,16 +44,19 @@ const getQuestions = asyncHandler(async (req, res) => {
   const survey = await Survey.findOne({ code: req.params.code });
   if (!survey) throw new ApiError(404, 'المقياس غير موجود');
 
-  if (!survey.isActive) {
-    throw new ApiError(403, 'هذا المقياس غير متاح حاليًا.');
+  // من أجاب يُخبَر بذلك قبل أي شيء، ولا تُرسل إليه العبارات
+  const existing = await myStandaloneResponse(survey, req.user);
+  if (existing) {
+    return res.json({
+      success: true,
+      data: { title: survey.title, alreadyAnswered: true, submittedAt: existing.submittedAt, questions: [] },
+    });
   }
 
+  const { available, reason } = availabilityOf(survey);
+  if (!available) throw new ApiError(403, unavailableMessage(survey, reason));
+
   const questions = await SurveyQuestion.find({ survey: survey._id }).sort({ order: 1 });
-  const existing = await SurveyResponse.findOne({
-    survey: survey._id,
-    user: req.user._id,
-    source: 'standalone',
-  });
 
   res.json({
     success: true,
@@ -51,7 +65,7 @@ const getQuestions = asyncHandler(async (req, res) => {
       intro: survey.intro,
       questionCount: questions.length,
       questions: sanitizeQuestions(questions, survey.choices),
-      alreadyAnswered: !!existing,
+      alreadyAnswered: false,
     },
   });
 });
@@ -97,16 +111,25 @@ const submit = asyncHandler(async (req, res) => {
 
   const result = computeResult({ totalScore, questionCount: questions.length });
 
-  const response = await SurveyResponse.create({
-    survey: survey._id,
-    user: req.user._id,
-    source: 'standalone',
-    answers: answerDocs,
-    totalScore,
-    questionCount: questions.length,
-    result,
-    submittedAt: new Date(),
-  });
+  let response;
+  try {
+    response = await SurveyResponse.create({
+      survey: survey._id,
+      user: req.user._id,
+      source: 'standalone',
+      answers: answerDocs,
+      totalScore,
+      questionCount: questions.length,
+      result,
+      submittedAt: new Date(),
+    });
+  } catch (err) {
+    // تسليمان متزامنان: الفهرس الفريد يقبل الأول فقط
+    if (err && err.code === 11000) {
+      throw new ApiError(409, 'لقد أجبت على هذا المقياس من قبل، ولا يمكن الإجابة مرة أخرى.');
+    }
+    throw err;
+  }
 
   res.status(201).json({
     success: true,
