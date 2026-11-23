@@ -78,29 +78,7 @@ const saveQuestions = async (surveyId, questions) => {
   return SurveyQuestion.find({ survey: surveyId }).sort({ order: 1 });
 };
 
-/*
- * ينشر المقياس القبلي العام على كل روابط المقاييس القبلية: العنوان والتعليمات
- * والعبارات. العبارة التي بقي نصها كما هو تحتفظ بمعرّفها في كل رابط، فتبقى
- * الإجابات السابقة مرتبطة بها. النتائج السابقة لا تتغير (تُحسب من مجموعها المحفوظ).
- */
-const applyScaleToAllSurveys = async ({ title, intro, items }) => {
-  const surveys = await Survey.find({}).select('_id title intro');
-  for (const survey of surveys) {
-    const byText = new Map();
-    (await SurveyQuestion.find({ survey: survey._id }).select('_id text')).forEach((q) => {
-      if (!byText.has(q.text)) byText.set(q.text, q._id);
-    });
-    await saveQuestions(
-      survey._id,
-      items.map((text) => ({ _id: byText.get(text) || null, text }))
-    );
-    await Survey.updateOne({ _id: survey._id }, { title, intro });
-  }
-  return surveys.length;
-};
-
 module.exports = {
-  applyScaleToAllSurveys,
   computeResult,
   ensureCode,
   assertCanAnswer,

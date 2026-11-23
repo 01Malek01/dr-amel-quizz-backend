@@ -20,10 +20,11 @@ const surveySchema = new mongoose.Schema(
       trim: true,
     },
     intro: { type: String, trim: true, default: '' },
+    // اختياري: يمكن ربط أكثر من مقياس قبلي بالاختبار نفسه، أو ترك المقياس بلا اختبار
     exam: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Exam',
-      required: true,
+      default: null,
       index: true,
     },
     choices: {

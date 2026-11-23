@@ -3,7 +3,6 @@ const Setting = require('../models/Setting');
 const { POST_EXAM_SURVEY } = require('../constants');
 
 const POST_EXAM_KEY = 'postExamSurvey';
-const PRE_EXAM_KEY = 'preExamSurvey';
 
 const MAX_ITEMS = 100;
 const MAX_ITEM_LENGTH = 600;
@@ -46,8 +45,7 @@ const normalizeScaleInput = ({ title, intro, items }, { requireTitle = true } = 
 
 /*
  * مقياس عام محفوظ في الإعدادات: ما حفظه المسؤول، أو الافتراضي إن لم يعدّله بعد.
- * المقياس البعدي (بعد نتيجة كل اختبار تغذية راجعة) والمقياس القبلي (روابط المقاييس
- * القبلية كلها) يعملان بالطريقة نفسها.
+ * يُستخدم للمقياس البعدي (بعد نتيجة كل اختبار تغذية راجعة).
  */
 const scaleSetting = (key, defaults) => {
   const get = async () => {
@@ -87,15 +85,10 @@ const scaleSetting = (key, defaults) => {
 };
 
 const postExam = scaleSetting(POST_EXAM_KEY, POST_EXAM_SURVEY);
-// المقياس القبلي يبدأ افتراضيًا بعبارات المقياس البعدي الأصلية نفسها
-const preExam = scaleSetting(PRE_EXAM_KEY, POST_EXAM_SURVEY);
 
 module.exports = {
   normalizeScaleInput,
   getPostExamSurvey: postExam.get,
   savePostExamSurvey: postExam.save,
   resetPostExamSurvey: postExam.reset,
-  getPreExamSurvey: preExam.get,
-  savePreExamSurvey: preExam.save,
-  resetPreExamSurvey: preExam.reset,
 };

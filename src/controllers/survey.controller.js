@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const { ApiError } = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { escapeRegex } = require('../utils/escapeRegex');
@@ -11,12 +12,9 @@ const {
   getPostExamSurvey,
   savePostExamSurvey,
   resetPostExamSurvey,
-  getPreExamSurvey,
-  savePreExamSurvey,
-  resetPreExamSurvey,
 } = require('../services/scaleDefinition.service');
+const { POST_EXAM_SURVEY } = require('../constants');
 const {
-  applyScaleToAllSurveys,
   ensureCode,
   questionCountFor,
   saveQuestions,
@@ -40,7 +38,7 @@ const listSurveys = asyncHandler(async (req, res) => {
         ...survey.toObject(),
         questionCount,
         responseCount,
-        examTitle: survey.exam?.title || 'محذوف',
+        examTitle: survey.exam?.title || '',
         link: survey.code ? `/survey/${survey.code}` : null,
       };
     })
@@ -65,7 +63,7 @@ const getSurvey = asyncHandler(async (req, res) => {
     success: true,
     data: {
       ...survey.toObject(),
-      examTitle: survey.exam?.title || 'محذوف',
+      examTitle: survey.exam?.title || '',
       questionCount: questions.length,
       responseCount,
       link: survey.code ? `/survey/${survey.code}` : null,
@@ -74,38 +72,48 @@ const getSurvey = asyncHandler(async (req, res) => {
   });
 });
 
-// رابط المقياس القبلي يبدأ بنسخة من المقياس البعدي الحالي، ثم يعدّل المسؤول عنوانه
-// وتعليماته وعباراته لكل رابط على حدة. الاختيارات ودرجاتها ثابتة.
-const assertExamHasNoSurvey = async (examId, excludeSurveyId = null) => {
-  const query = { exam: examId };
-  if (excludeSurveyId) query._id = { $ne: excludeSurveyId };
-  const existing = await Survey.findOne(query).select('_id');
-  if (existing) {
-    // رابط مقياس واحد لكل اختبار، حتى تُجمع نتائج طلاب الاختبار في مكان واحد.
-    throw new ApiError(409, 'يوجد رابط مقياس لهذا الاختبار بالفعل — افتحه من قائمة المقاييس');
-  }
+/*
+ * المقاييس القبلية: يُنشئ المسؤول ما شاء منها، لكل مقياس عنوانه وتعليماته وعباراته
+ * (10 أو 20 أو غير ذلك) ورابطه ونتائجه. ربطه باختبار اختياري، ويمكن ربط أكثر من مقياس
+ * بالاختبار نفسه. الاختيارات الخمسة ودرجاتها ثابتة في كل المقاييس.
+ * القالب الذي يبدأ منه المقياس الجديد: العبارات العشرون الأصلية.
+ */
+const DEFAULT_TEMPLATE = {
+  title: POST_EXAM_SURVEY.title,
+  intro: POST_EXAM_SURVEY.intro,
+  choices: POST_EXAM_SURVEY.choices,
+  items: POST_EXAM_SURVEY.items,
+};
+
+// exam: معرّف اختبار، أو null/'' لمقياس غير مرتبط باختبار
+const resolveExam = async (exam) => {
+  if (exam === null || exam === '') return null;
+  if (!mongoose.isValidObjectId(exam)) throw new ApiError(404, 'الاختبار غير موجود');
+  const examDoc = await Exam.findById(exam);
+  if (!examDoc) throw new ApiError(404, 'الاختبار غير موجود');
+  return examDoc;
 };
 
 const getTemplate = asyncHandler(async (req, res) => {
-  const { title, intro, choices, items } = await getPreExamSurvey();
-  res.json({ success: true, data: { title, intro, choices, items } });
+  res.json({ success: true, data: DEFAULT_TEMPLATE });
 });
 
 const createSurvey = asyncHandler(async (req, res) => {
-  const { exam } = req.body;
-  if (!exam) throw new ApiError(400, 'اختر الاختبار المرتبط بهذا المقياس');
+  const { exam = null, title, intro, items } = req.body || {};
 
-  const examDoc = await Exam.findById(exam);
-  if (!examDoc) throw new ApiError(404, 'الاختبار غير موجود');
+  // يُتحقق من كل شيء قبل الإنشاء؛ ما لم يُرسل يؤخذ من القالب
+  const content = normalizeScaleInput({
+    title: title !== undefined ? title : DEFAULT_TEMPLATE.title,
+    intro: intro !== undefined ? intro : DEFAULT_TEMPLATE.intro,
+    items: items !== undefined ? items : DEFAULT_TEMPLATE.items,
+  });
+  const examDoc = await resolveExam(exam);
 
-  await assertExamHasNoSurvey(examDoc._id);
-
-  const template = await getPreExamSurvey();
   let survey = await Survey.create({
-    title: template.title,
-    intro: template.intro,
-    exam: examDoc._id,
-    choices: template.choices.map((c) => ({ label: c.label, score: c.score })),
+    title: content.title,
+    intro: content.intro,
+    exam: examDoc ? examDoc._id : null,
+    choices: DEFAULT_TEMPLATE.choices.map((c) => ({ label: c.label, score: c.score })),
     isPredefined: true,
     isActive: true,
     createdBy: req.user._id,
@@ -114,7 +122,7 @@ const createSurvey = asyncHandler(async (req, res) => {
   survey = await ensureCode(survey);
   await survey.save();
 
-  await saveQuestions(survey._id, template.items.map((text) => ({ _id: null, text })));
+  await saveQuestions(survey._id, content.items.map((it) => ({ _id: null, text: it.text })));
 
   const questionCount = await questionCountFor(survey._id);
   res.status(201).json({
@@ -122,7 +130,7 @@ const createSurvey = asyncHandler(async (req, res) => {
     data: {
       ...survey.toObject(),
       questionCount,
-      examTitle: examDoc.title,
+      examTitle: examDoc ? examDoc.title : '',
       link: `/survey/${survey.code}`,
     },
   });
@@ -141,13 +149,8 @@ const updateSurvey = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'لا يوجد ما يُحفظ');
   }
 
-  let examDoc = null;
-  if (exam !== undefined) {
-    if (!exam) throw new ApiError(400, 'اختر الاختبار المرتبط بهذا المقياس');
-    examDoc = await Exam.findById(exam);
-    if (!examDoc) throw new ApiError(404, 'الاختبار غير موجود');
-    await assertExamHasNoSurvey(examDoc._id, survey._id);
-  }
+  // exam: undefined = بلا تغيير · null أو '' = فك الربط · معرّف = ربط بهذا الاختبار
+  const examDoc = exam !== undefined ? await resolveExam(exam) : undefined;
 
   let content = null;
   if (items !== undefined || title !== undefined || intro !== undefined) {
@@ -159,7 +162,7 @@ const updateSurvey = asyncHandler(async (req, res) => {
     });
   }
 
-  if (examDoc) survey.exam = examDoc._id;
+  if (examDoc !== undefined) survey.exam = examDoc ? examDoc._id : null;
   if (content) {
     survey.title = content.title;
     survey.intro = content.intro;
@@ -174,7 +177,7 @@ const updateSurvey = asyncHandler(async (req, res) => {
     success: true,
     data: {
       ...populated.toObject(),
-      examTitle: populated.exam?.title || 'محذوف',
+      examTitle: populated.exam?.title || '',
       questionCount: questions.length,
       questions,
     },
@@ -192,25 +195,6 @@ const updatePostExamScale = asyncHandler(async (req, res) => {
 
 const resetPostExamScale = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await resetPostExamSurvey() });
-});
-
-// المقياس القبلي: نسخة واحدة يعدّلها المسؤول فتسري على كل روابط المقاييس القبلية
-const preScalePayload = async (data) => ({ ...data, linkCount: await Survey.countDocuments() });
-
-const getPreExamScale = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: await preScalePayload(await getPreExamSurvey()) });
-});
-
-const updatePreExamScale = asyncHandler(async (req, res) => {
-  const saved = await savePreExamSurvey(req.body || {});
-  const appliedTo = await applyScaleToAllSurveys(saved);
-  res.json({ success: true, data: { ...(await preScalePayload(saved)), appliedTo } });
-});
-
-const resetPreExamScale = asyncHandler(async (req, res) => {
-  const saved = await resetPreExamSurvey();
-  const appliedTo = await applyScaleToAllSurveys(saved);
-  res.json({ success: true, data: { ...(await preScalePayload(saved)), appliedTo } });
 });
 
 const setActive = asyncHandler(async (req, res) => {
@@ -339,7 +323,7 @@ const getResults = asyncHandler(async (req, res) => {
     data: {
       survey: {
         ...survey.toObject(),
-        examTitle: survey.exam?.title || 'محذوف',
+        examTitle: survey.exam?.title || '',
         questionCount: itemCount,
         responseCount: allResponses.length,
       },
@@ -370,9 +354,6 @@ module.exports = {
   getPostExamScale,
   updatePostExamScale,
   resetPostExamScale,
-  getPreExamScale,
-  updatePreExamScale,
-  resetPreExamScale,
   listSurveys,
   getSurvey,
   getTemplate,
