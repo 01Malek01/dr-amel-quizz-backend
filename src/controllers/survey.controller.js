@@ -143,6 +143,40 @@ const createSurvey = asyncHandler(async (req, res) => {
   });
 });
 
+// نسخة جديدة من مقياس موجود: العنوان والتعليمات والعبارات والاختبار المرتبط.
+// تبدأ معطلة وبلا موعد ولا إجابات، وبرابط جديد، فيعدّلها المسؤول ثم يفعّلها.
+const duplicateSurvey = asyncHandler(async (req, res) => {
+  const source = await Survey.findById(req.params.id).populate('exam', 'title');
+  if (!source) throw new ApiError(404, 'المقياس غير موجود');
+
+  let copy = await Survey.create({
+    title: `${source.title} (نسخة)`,
+    intro: source.intro || '',
+    exam: source.exam ? source.exam._id : null,
+    startsAt: null,
+    endsAt: null,
+    choices: source.choices.map((c) => ({ label: c.label, score: c.score })),
+    isPredefined: source.isPredefined,
+    isActive: false,
+    createdBy: req.user._id,
+  });
+  copy = await ensureCode(copy);
+  await copy.save();
+
+  const items = await SurveyQuestion.find({ survey: source._id }).sort({ order: 1 });
+  await saveQuestions(copy._id, items.map((q) => ({ _id: null, text: q.text })));
+
+  res.status(201).json({
+    success: true,
+    data: {
+      ...copy.toObject(),
+      questionCount: items.length,
+      examTitle: source.exam ? source.exam.title : '',
+      link: `/survey/${copy.code}`,
+    },
+  });
+});
+
 /*
  * تعديل رابط المقياس: الاختبار المرتبط، و/أو العنوان والتعليمات والعبارات.
  * كل حقل اختياري. يُتحقق من كل شيء قبل أي حفظ.
@@ -395,6 +429,7 @@ module.exports = {
   getSurvey,
   getTemplate,
   createSurvey,
+  duplicateSurvey,
   updateSurvey,
   setActive,
   deleteSurvey,

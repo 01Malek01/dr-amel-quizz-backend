@@ -636,3 +636,47 @@ describe('موعد المقياس وعدم الإعادة', () => {
     assert.equal((await request(`/survey/${sv.code}`)).body.data.available, true, 'بلا موعد يعود متاحًا');
   });
 });
+
+describe('نسخ مقياس موجود', () => {
+  test('النسخة تحمل العنوان والعبارات والاختبار المرتبط، وتبدأ معطلة وبلا موعد ولا إجابات', async () => {
+    const source = (await asAdmin('/surveys', {
+      method: 'POST',
+      body: {
+        exam: String(fixture.exam._id),
+        title: 'مقياس للنسخ',
+        intro: 'تعليمات',
+        items: [{ text: 'عبارة 1' }, { text: 'عبارة 2' }, { text: 'عبارة 3' }],
+        startsAt: new Date(Date.now() - 3600e3).toISOString(),
+      },
+    })).body.data;
+
+    const res = await asAdmin(`/surveys/${source._id}/duplicate`, { method: 'POST' });
+    assert.equal(res.status, 201, res.body.message);
+    const copy = res.body.data;
+    assert.notEqual(copy.code, source.code);
+    assert.equal(copy.title, 'مقياس للنسخ (نسخة)');
+    assert.equal(copy.intro, 'تعليمات');
+    assert.equal(String(copy.exam), String(fixture.exam._id));
+    assert.equal(copy.isActive, false);
+    assert.equal(copy.startsAt, null);
+    assert.equal(copy.questionCount, 3);
+
+    const full = (await asAdmin(`/surveys/${copy._id}`)).body.data;
+    assert.deepEqual(full.questions.map((q) => q.text), ['عبارة 1', 'عبارة 2', 'عبارة 3']);
+    const results = (await asAdmin(`/surveys/${copy._id}/results`)).body.data;
+    assert.equal(results.responseCount, 0);
+
+    // النسخة المعطلة لا تُجاب حتى تُفعّل
+    const closed = await request(`/survey/${copy.code}/questions`, { token: otherToken });
+    assert.equal(closed.status, 403);
+    await asAdmin(`/surveys/${copy._id}/active`, { method: 'POST', body: { active: true } });
+    const open = await request(`/survey/${copy.code}/questions`, { token: otherToken });
+    assert.equal(open.status, 200);
+    assert.equal(open.body.data.questions.length, 3);
+  });
+
+  test('نسخ مقياس غير موجود يعيد 404', async () => {
+    const res = await asAdmin(`/surveys/${MISSING_ID}/duplicate`, { method: 'POST' });
+    assert.equal(res.status, 404);
+  });
+});

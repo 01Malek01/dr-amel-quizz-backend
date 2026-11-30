@@ -4,6 +4,7 @@ const {
   getSurvey,
   getTemplate,
   createSurvey,
+  duplicateSurvey,
   updateSurvey,
   setActive,
   deleteSurvey,
@@ -28,6 +29,7 @@ router.post('/', createSurvey);
 router.get('/:id', getSurvey);
 router.put('/:id', updateSurvey);
 router.delete('/:id', deleteSurvey);
+router.post('/:id/duplicate', duplicateSurvey);
 router.post('/:id/active', setActive);
 router.get('/:id/results', getResults);
 

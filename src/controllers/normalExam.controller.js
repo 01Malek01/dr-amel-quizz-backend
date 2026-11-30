@@ -113,6 +113,45 @@ const updateNormalExam = asyncHandler(async (req, res) => {
   res.json({ success: true, data: exam });
 });
 
+// نسخة جديدة من اختبار موجود: الإعدادات والأسئلة فقط. تبدأ معطلة وبلا مواعيد ولا نتائج،
+// وبرابط جديد، فيعدّلها المسؤول ثم يفعّلها.
+const duplicateNormalExam = asyncHandler(async (req, res) => {
+  const source = await NormalExam.findById(req.params.id);
+  if (!source) throw new ApiError(404, 'الاختبار غير موجود');
+
+  let copy = await NormalExam.create({
+    title: `${source.title} (نسخة)`,
+    description: source.description || '',
+    totalGrade: source.totalGrade,
+    allowSkip: !!source.allowSkip,
+    showResult: source.showResult !== false,
+    isActive: false,
+    startsAt: null,
+    endsAt: null,
+    createdBy: req.user._id,
+  });
+  copy = await ensureCode(copy);
+  await copy.save();
+
+  const questions = await NormalQuestion.find({ exam: source._id }).sort({ order: 1 });
+  if (questions.length) {
+    await NormalQuestion.insertMany(
+      questions.map((q, order) => ({
+        exam: copy._id,
+        order,
+        text: q.text,
+        image: q.image || null,
+        options: q.options.map((o) => ({ text: o.text, image: o.image || null, isCorrect: !!o.isCorrect })),
+      }))
+    );
+  }
+
+  res.status(201).json({
+    success: true,
+    data: { ...copy.toObject(), questionCount: questions.length, effectiveActive: getEffectiveActive(copy) },
+  });
+});
+
 const setActive = asyncHandler(async (req, res) => {
   const exam = await NormalExam.findById(req.params.id);
   if (!exam) throw new ApiError(404, 'الاختبار غير موجود');
@@ -217,6 +256,7 @@ module.exports = {
   getNormalExam,
   createNormalExam,
   updateNormalExam,
+  duplicateNormalExam,
   setActive,
   deleteNormalExam,
   getNormalQuestions,

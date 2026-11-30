@@ -4,6 +4,7 @@ const {
   getNormalExam,
   createNormalExam,
   updateNormalExam,
+  duplicateNormalExam,
   setActive,
   deleteNormalExam,
   getNormalQuestions,
@@ -22,6 +23,7 @@ router.post('/', createNormalExam);
 router.get('/:id', getNormalExam);
 router.put('/:id', updateNormalExam);
 router.delete('/:id', deleteNormalExam);
+router.post('/:id/duplicate', duplicateNormalExam);
 router.post('/:id/active', setActive);
 router.get('/:id/questions', getNormalQuestions);
 router.put('/:id/questions', setNormalQuestions);

@@ -712,3 +712,58 @@ describe('إخفاء نتيجة الاختبار التحصيلي عن الطا�
     assert.equal(shown.body.data.myResult.grade, 10);
   });
 });
+
+describe('نسخ اختبار موجود', () => {
+  test('النسخة تحمل الإعدادات والأسئلة، وتبدأ معطلة وبلا مواعيد ولا نتائج وبرابط جديد', async () => {
+    const source = (await asAdmin('/normal-exams', {
+      method: 'POST',
+      body: { title: 'اختبار للنسخ', description: 'وصف', totalGrade: 40, allowSkip: true, showResult: false },
+    })).body.data;
+    await asAdmin(`/normal-exams/${source._id}/questions`, {
+      method: 'PUT',
+      body: {
+        questions: [
+          { _id: null, text: 'س1', options: [{ text: 'أ', isCorrect: false }, { text: 'ب', isCorrect: true }] },
+          { _id: null, text: 'س2', options: [{ text: 'ج', isCorrect: true }, { text: 'د', isCorrect: false }] },
+        ],
+      },
+    });
+    await asAdmin(`/normal-exams/${source._id}/active`, { method: 'POST', body: { active: true } });
+
+    const res = await asAdmin(`/normal-exams/${source._id}/duplicate`, { method: 'POST' });
+    assert.equal(res.status, 201, res.body.message);
+    const copy = res.body.data;
+    assert.notEqual(copy._id, source._id);
+    assert.notEqual(copy.code, source.code);
+    assert.equal(copy.title, 'اختبار للنسخ (نسخة)');
+    assert.equal(copy.description, 'وصف');
+    assert.equal(copy.totalGrade, 40);
+    assert.equal(copy.allowSkip, true);
+    assert.equal(copy.showResult, false);
+    assert.equal(copy.isActive, false);
+    assert.equal(copy.startsAt, null);
+
+    const full = (await asAdmin(`/normal-exams/${copy._id}`)).body.data;
+    assert.equal(full.resultCount, 0);
+    assert.deepEqual(full.questions.map((q) => q.text), ['س1', 'س2']);
+    assert.deepEqual(full.questions[0].options.map((o) => [o.text, o.isCorrect]), [['أ', false], ['ب', true]]);
+
+    // تعديل النسخة لا يمس الأصل
+    await asAdmin(`/normal-exams/${copy._id}/questions`, {
+      method: 'PUT',
+      body: { questions: [{ _id: null, text: 'سؤال النسخة', options: [{ text: 'x', isCorrect: true }, { text: 'y' }] }] },
+    });
+    const original = (await asAdmin(`/normal-exams/${source._id}`)).body.data;
+    assert.equal(original.questionCount, 2);
+    assert.equal(original.isActive, true);
+
+    // ثم تُفعّل النسخة كأي اختبار
+    const activated = await asAdmin(`/normal-exams/${copy._id}/active`, { method: 'POST', body: { active: true } });
+    assert.equal(activated.body.data.effectiveActive, true);
+  });
+
+  test('نسخ اختبار غير موجود يعيد 404', async () => {
+    const res = await asAdmin(`/normal-exams/${MISSING_ID}/duplicate`, { method: 'POST' });
+    assert.equal(res.status, 404);
+  });
+});
