@@ -1,3 +1,6 @@
+// يعيد الطالب اختبار التغذية الراجعة بعد هذه المدة من إنهائه، وهكذا كل مرة
+const FEEDBACK_RETAKE_HOURS = 48;
+
 const FEEDBACK_TYPES = ['hint', 'roadmap', 'explanation', 'custom'];
 
 const FEEDBACK_TYPE_LABELS = {
@@ -109,6 +112,7 @@ const USEFULNESS_SURVEY = {
 };
 
 module.exports = {
+  FEEDBACK_RETAKE_HOURS,
   USEFULNESS_SURVEY,
   POST_EXAM_SURVEY,
   FEEDBACK_TYPES,

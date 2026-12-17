@@ -2,6 +2,8 @@ const { ApiError } = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { FEEDBACK_TYPE_LABELS, USEFULNESS_SURVEY } = require('../constants');
 const { getPostExamSurvey } = require('../services/scaleDefinition.service');
+const { fmtArDate } = require('../services/normalExam.service');
+const { lastCompletedSession, retakeAtFor, canRetake } = require('../services/feedbackExam.service');
 const Exam = require('../models/Exam');
 const Question = require('../models/Question');
 const Attempt = require('../models/Attempt');
@@ -69,15 +71,13 @@ const getMeta = asyncHandler(async (req, res) => {
 
   const questionCount = await Question.countDocuments({ exam: exam._id });
 
-  // طالب أنهى الاختبار وسُجّلت نتيجته: تعرض الصفحة نتيجته بدل زر «ابدأ الاختبار»
-  const finished = req.user
-    ? await Session.findOne({ user: req.user._id, exam: exam._id, status: 'completed' })
+  // جلسة لم تكتمل: تستأنفها الصفحة بدل أن تعرض «ابدأ الاختبار». لها الأولوية على
+  // نتيجة سابقة، فقد تكون إعادةً للاختبار
+  const open = req.user
+    ? await Session.findOne({ user: req.user._id, exam: exam._id, status: 'in-progress' })
     : null;
-  // جلسة لم تكتمل: تستأنفها الصفحة بدل أن تعرض «ابدأ الاختبار»
-  const open =
-    req.user && !finished
-      ? await Session.findOne({ user: req.user._id, exam: exam._id, status: 'in-progress' })
-      : null;
+  // طالب أنهى الاختبار وسُجّلت نتيجته: تعرض الصفحة آخر نتيجة له، ومتى يستطيع إعادته
+  const finished = req.user && !open ? await lastCompletedSession(req.user._id, exam._id) : null;
 
   res.json({
     success: true,
@@ -94,6 +94,8 @@ const getMeta = asyncHandler(async (req, res) => {
       feedbackType: exam.feedbackType,
       instructions: await Setting.get('feedbackExamInstructions'),
       myResult: finished ? await buildResult(exam, finished, req.user._id) : null,
+      retakeAt: finished ? retakeAtFor(finished) : null,
+      canRetake: finished ? canRetake(finished) : false,
       // 'awaitingPostSurvey': رأى نتيجته وبقي المقياس البعدي · 'inProgress': في منتصف الاختبار
       myProgress: open ? (open.questionsFinishedAt ? 'awaitingPostSurvey' : 'inProgress') : null,
     },
@@ -108,15 +110,6 @@ const start = asyncHandler(async (req, res) => {
   }
   if (!exam) throw new ApiError(404, CLOSED_MESSAGE);
 
-  const completed = await Session.findOne({
-    user: req.user._id,
-    exam: exam._id,
-    status: 'completed',
-  });
-  if (completed) {
-    throw new ApiError(409, 'لقد أديت هذا الاختبار بالفعل. لا يمكنك إعادته مرة أخرى.');
-  }
-
   let session = await Session.findOne({
     user: req.user._id,
     exam: exam._id,
@@ -124,6 +117,14 @@ const start = asyncHandler(async (req, res) => {
   });
 
   if (!session) {
+    // لا تبدأ مرة جديدة إلا بعد مرور المهلة على إنهاء المرة السابقة
+    const completed = await lastCompletedSession(req.user._id, exam._id);
+    if (completed && !canRetake(completed)) {
+      throw new ApiError(
+        409,
+        `لقد أديت هذا الاختبار بالفعل. يمكنك إعادته بعد ${fmtArDate(retakeAtFor(completed))}.`
+      );
+    }
     try {
       session = await Session.create({ user: req.user._id, exam: exam._id });
     } catch (err) {
@@ -358,6 +359,16 @@ const buildResult = async (exam, session, userId) => {
       { $group: { _id: '$exam', count: { $sum: 1 } } },
     ]);
     const countMap = Object.fromEntries(counts.map((c) => [String(c._id), c.count]));
+    // رقم المرة في كل اختبار: الأقدم أولًا، والمعروضة الآن قد لا تكون مسجّلة بعد
+    const takes = new Map();
+    const takeNumber = new Map();
+    [...pastSessions]
+      .sort((a, b) => a.startedAt - b.startedAt)
+      .forEach((s) => {
+        const key = String(s.exam?._id);
+        takes.set(key, (takes.get(key) || 0) + 1);
+        takeNumber.set(String(s._id), takes.get(key));
+      });
     history = pastSessions.map((s) => {
       const qCount = countMap[String(s.exam?._id)] || 0;
       // عدد الأسئلة الخاطئة = أسئلة نفدت محاولاتها بلا إجابة صحيحة،
@@ -369,6 +380,7 @@ const buildResult = async (exam, session, userId) => {
       return {
         sessionId: s._id,
         examId: s.exam?._id,
+        takeNumber: takeNumber.get(String(s._id)),
         examTitle: s.exam?.title || 'اختبار محذوف',
         questionCount: qCount,
         correctCount: s.correctCount,

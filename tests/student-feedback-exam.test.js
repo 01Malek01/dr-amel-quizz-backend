@@ -257,7 +257,7 @@ describe('إنهاء الاختبار', () => {
     assert.equal(exam.body.data.inProgressCount, 0);
   });
 
-  test('بعد المقياس البعدي: إعادة الاختبار ممنوعة (409)', async () => {
+  test('بعد المقياس البعدي: إعادة الاختبار ممنوعة قبل 48 ساعة (409)', async () => {
     const res = await request('/exam/TESTEX1/start', { method: 'POST', token: users.studentToken });
     assert.equal(res.status, 409);
   });
@@ -614,7 +614,7 @@ describe('فتح الاختبار لطالب متأخر', () => {
     assert.equal((await request('/exam/LATEEX1', { token: users.studentToken })).status, 404);
   });
 
-  test('الطالب الذي أدّى الاختبار لا يُعاد له', async () => {
+  test('الطالب الذي أدّى الاختبار لا يُعاد له قبل 48 ساعة', async () => {
     const res = await request(`/exams/${fixture.exam._id}/late-access`, {
       method: 'POST',
       token: users.adminToken,
@@ -1003,5 +1003,118 @@ describe('طالب يحاول كسر النظام', () => {
     assert.equal(exam.status, 200);
     const open = await Session.countDocuments({ status: 'in-progress', user: users.student._id, exam: (await Session.findById(starts[0].body.data.sessionId)).exam });
     assert.equal(open, 1);
+  });
+});
+
+describe('إعادة اختبار التغذية الراجعة كل 48 ساعة', () => {
+  let retake;
+  const HOUR = 3600e3;
+  const asStudent = (path, opts = {}) => request(path, { ...opts, token: users.studentToken });
+  const asAdmin = (path, opts = {}) => request(path, { ...opts, token: users.adminToken });
+
+  const fullRun = async ({ correct }) => {
+    const start = await asStudent('/exam/RETAKE1/start', { method: 'POST' });
+    assert.equal(start.status, 200, start.body.message);
+    const [q] = await answerKey(start.body.data.questions);
+    const option = correct ? correctOptionOf(q) : wrongOptionOf(q);
+    const sent = await asStudent('/exam/RETAKE1/submit', {
+      method: 'POST',
+      body: { questionId: q._id, optionId: option._id },
+    });
+    assert.equal(sent.status, 200, sent.body.message);
+    assert.equal((await answerUsefulness('RETAKE1')).status, 201);
+    assert.equal((await finishExam('RETAKE1')).status, 200);
+    assert.equal((await answerPost('RETAKE1', postAnswers(correct ? 5 : 2))).status, 201);
+  };
+
+  // كأن آخر مرة انتهت قبل هذا العدد من الساعات
+  const ageLastTake = async (hours) => {
+    const last = await Session.findOne({ exam: retake.exam._id, status: 'completed' }).sort({ completedAt: -1 });
+    last.completedAt = new Date(Date.now() - hours * HOUR);
+    last.startedAt = new Date(+last.completedAt - HOUR);
+    await last.save();
+  };
+
+  before(async () => {
+    retake = await makeFeedbackExam({
+      questionCount: 1,
+      attemptsPerQuestion: 1,
+      showScoreHistory: true,
+      code: 'RETAKE1',
+    });
+    await fullRun({ correct: false });
+  });
+
+  test('قبل 48 ساعة: ممنوع، والصفحة تعرف موعد الإعادة', async () => {
+    await ageLastTake(47.9);
+    assert.equal((await asStudent('/exam/RETAKE1/start', { method: 'POST' })).status, 409);
+    const { data } = (await asStudent('/exam/RETAKE1')).body;
+    assert.equal(data.canRetake, false);
+    assert.ok(new Date(data.retakeAt) > new Date());
+    assert.equal(data.myResult.correctCount, 0);
+    const list = await asAdmin(`/exams/${retake.exam._id}/sessions`);
+    assert.equal(list.body.data.length, 1, 'المحاولة الممنوعة لا تترك سجلًا');
+  });
+
+  test('بعد 48 ساعة: يبدأ من جديد في جلسة واحدة حتى مع ضغطات متزامنة', async () => {
+    await ageLastTake(48.1);
+    const before = (await asStudent('/exam/RETAKE1')).body.data;
+    assert.equal(before.canRetake, true);
+    assert.ok(before.myResult, 'تبقى نتيجته السابقة ظاهرة');
+
+    const starts = await Promise.all(
+      Array.from({ length: 5 }, () => asStudent('/exam/RETAKE1/start', { method: 'POST' }))
+    );
+    assert.ok(starts.every((r) => r.status === 200), starts.map((r) => r.status).join(','));
+    assert.equal(new Set(starts.map((r) => r.body.data.sessionId)).size, 1);
+    const { data } = starts[0].body;
+    assert.ok(data.progress.every((p) => p.attempts === 0), 'لا إجابات من المرة السابقة');
+    assert.equal(data.usefulnessDone, false);
+    assert.equal(data.postSurveyDone, false);
+  });
+
+  test('أثناء الإعادة: الصفحة تستأنفها ولا تعرض النتيجة السابقة، ويبقى الطالب ضمن من أنهوا', async () => {
+    const { data } = (await asStudent('/exam/RETAKE1')).body;
+    assert.equal(data.myResult, null);
+    assert.equal(data.myProgress, 'inProgress');
+    const exam = (await asAdmin(`/exams/${retake.exam._id}`)).body.data;
+    assert.deepEqual([exam.completedCount, exam.inProgressCount, exam.completedTakes], [1, 0, 1]);
+  });
+
+  test('بعد الإعادة: تُسجَّل النتيجة الجديدة وتبقى القديمة، وتبدأ 48 ساعة جديدة', async () => {
+    await fullRun({ correct: true });
+    const { data } = (await asStudent('/exam/RETAKE1')).body;
+    assert.equal(data.myResult.correctCount, 1, 'آخر نتيجة');
+    assert.equal(data.canRetake, false);
+    assert.equal((await asStudent('/exam/RETAKE1/start', { method: 'POST' })).status, 409);
+
+    const takes = data.myResult.history
+      .filter((h) => String(h.examId) === String(retake.exam._id))
+      .map((h) => [h.takeNumber, h.correctCount]);
+    assert.deepEqual(takes, [[2, 1], [1, 0]]);
+
+    const exam = (await asAdmin(`/exams/${retake.exam._id}`)).body.data;
+    assert.deepEqual([exam.completedCount, exam.completedTakes], [1, 2], 'طالب واحد أداه مرتين');
+  });
+
+  test('جداول المسؤول تميّز المرة الأولى من الثانية', async () => {
+    const examId = retake.exam._id;
+    const list = (await asAdmin(`/exams/${examId}/sessions`)).body.data;
+    assert.deepEqual(list.map((r) => [r.takeNumber, r.correctCount]), [[2, 1], [1, 0]]);
+    const stats = (await asAdmin(`/stats/per-student-exam?exam=${examId}`)).body.data;
+    assert.deepEqual(stats.map((r) => r.takeNumber), [2, 1]);
+    const post = (await asAdmin(`/stats/post-survey?exam=${examId}`)).body.data;
+    assert.deepEqual([post.responseCount, post.studentCount], [2, 1]);
+    assert.deepEqual(post.students.map((r) => [r.takeNumber, r.result]), [[2, 5], [1, 2]]);
+  });
+
+  test('حذف سجل المرة الثانية لا يمس الأولى، ويتيح الإعادة فورًا', async () => {
+    const examId = retake.exam._id;
+    const [second] = (await asAdmin(`/exams/${examId}/sessions`)).body.data;
+    const del = await asAdmin(`/exams/${examId}/sessions/${second.sessionId}`, { method: 'DELETE' });
+    assert.equal(del.status, 200, del.body.message);
+    const left = (await asAdmin(`/exams/${examId}/sessions`)).body.data;
+    assert.deepEqual(left.map((r) => [r.takeNumber, r.postSurveyDone]), [[1, true]]);
+    assert.equal((await asStudent('/exam/RETAKE1/start', { method: 'POST' })).status, 200);
   });
 });

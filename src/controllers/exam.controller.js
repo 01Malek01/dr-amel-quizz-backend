@@ -2,6 +2,13 @@ const { ApiError } = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { generateExamCode } = require('../utils/code');
+const { fmtArDate } = require('../services/normalExam.service');
+const {
+  lastCompletedSession,
+  retakeAtFor,
+  canRetake,
+  takeNumbers,
+} = require('../services/feedbackExam.service');
 const Exam = require('../models/Exam');
 const Topic = require('../models/Topic');
 const Question = require('../models/Question');
@@ -52,19 +59,24 @@ const getExam = asyncHandler(async (req, res) => {
     .populate({ path: 'lateAccessUsers', select: 'name username' });
   if (!exam) throw new ApiError(404, 'الاختبار غير موجود');
 
-  const [questions, completedCount, inProgressCount] = await Promise.all([
+  const [questions, completedUsers, inProgressUsers, completedTakes] = await Promise.all([
     Question.find({ exam: exam._id }).sort({ order: 1 }),
-    // عدد من أنهوا الاختبار ومن بدؤوه دون إنهاء، لعرضهما أعلى صفحة الاختبار
+    // عدد من أنهوا الاختبار ومن بدؤوه دون إنهاء، لعرضهما أعلى صفحة الاختبار.
+    // نعدّ الطلاب لا السجلات: قد يؤدي الطالب الاختبار أكثر من مرة
+    Session.distinct('user', { exam: exam._id, status: 'completed' }),
+    Session.distinct('user', { exam: exam._id, status: 'in-progress' }),
     Session.countDocuments({ exam: exam._id, status: 'completed' }),
-    Session.countDocuments({ exam: exam._id, status: 'in-progress' }),
   ]);
+  const finishedSet = new Set(completedUsers.map(String));
 
   res.json({
     success: true,
     data: {
       ...exam.toObject(),
-      completedCount,
-      inProgressCount,
+      completedCount: completedUsers.length,
+      // من يعيد الاختبار الآن أنهاه من قبل، فلا يُعدّ ضمن من لم يُنهوه
+      inProgressCount: inProgressUsers.filter((u) => !finishedSet.has(String(u))).length,
+      completedTakes,
       topicTitle: exam.topic?.title || 'محذوف',
       chapterTitle: exam.topic?.chapter?.title || '—',
       link: exam.isPublished && exam.code ? `/exam/${exam.code}` : null,
@@ -176,8 +188,13 @@ const grantLateAccess = asyncHandler(async (req, res) => {
   const student = await User.findById(req.body.userId).select('name username role');
   if (!student || student.role !== 'student') throw new ApiError(404, 'الطالب غير موجود');
 
-  const done = await Session.findOne({ user: student._id, exam: exam._id, status: 'completed' });
-  if (done) throw new ApiError(409, 'أدى هذا الطالب الاختبار بالفعل، ولا يمكن إعادته له');
+  const done = await lastCompletedSession(student._id, exam._id);
+  if (done && !canRetake(done)) {
+    throw new ApiError(
+      409,
+      `أدى هذا الطالب الاختبار بالفعل، ولا يمكنه إعادته قبل ${fmtArDate(retakeAtFor(done))}`
+    );
+  }
 
   if (!exam.lateAccessUsers.some((id) => String(id) === String(student._id))) {
     exam.lateAccessUsers.push(student._id);
@@ -201,7 +218,7 @@ const revokeLateAccess = asyncHandler(async (req, res) => {
   res.json({ success: true, data: exam.lateAccessUsers });
 });
 
-// سجلات الطلاب في اختبار: جلسة لكل طالب، منتهية أو قيد التقدم
+// سجلات الطلاب في اختبار: سجل لكل مرة أدى فيها الطالب الاختبار، منتهية أو قيد التقدم
 const listSessions = asyncHandler(async (req, res) => {
   const exam = await Exam.findById(req.params.id).select('_id');
   if (!exam) throw new ApiError(404, 'الاختبار غير موجود');
@@ -214,9 +231,10 @@ const listSessions = asyncHandler(async (req, res) => {
   ]);
 
   const sessionIds = sessions.map((s) => s._id);
-  const [usefulDone, postDone] = await Promise.all([
+  const [usefulDone, postDone, numbers] = await Promise.all([
     UsefulnessSurvey.distinct('session', { session: { $in: sessionIds } }),
     PostExamSurvey.distinct('session', { session: { $in: sessionIds } }),
+    takeNumbers({ exam: exam._id }),
   ]);
   const usefulSet = new Set(usefulDone.map(String));
   const postSet = new Set(postDone.map(String));
@@ -225,6 +243,7 @@ const listSessions = asyncHandler(async (req, res) => {
     success: true,
     data: sessions.map((s) => ({
       sessionId: s._id,
+      takeNumber: numbers.get(String(s._id)) || 1,
       studentId: s.user?._id || null,
       studentName: s.user?.name || 'محذوف',
       nationalId: s.user?.nationalId || '',
@@ -246,17 +265,28 @@ const listSessions = asyncHandler(async (req, res) => {
 });
 
 /*
- * حذف سجل طالب في اختبار تغذية راجعة، ليعيده من البداية.
- * يُحذف معه كل ما يخص هذه المحاولة: الإجابات، وتقييمات مقياس الفائدة المدركة
- * (فريدة لكل طالب وسؤال، فبقاؤها يُفشل تقييم الإعادة أو يتخطاه)، والمقياس البعدي.
+ * حذف سجل مرة واحدة من مرات أداء الطالب للاختبار، ومعه كل ما يخصها: الإجابات،
+ * ومقياس الفائدة المدركة، والمقياس البعدي، والتقييمات القديمة المرتبطة بها.
+ * سجلات المرات الأخرى لا تُمس. بحذف آخر سجل تسقط مهلة الإعادة المحسوبة منه.
  */
 const deleteSession = asyncHandler(async (req, res) => {
   const session = await Session.findOne({ _id: req.params.sessionId, exam: req.params.id });
   if (!session) throw new ApiError(404, 'السجل غير موجود في هذا الاختبار');
 
+  const hasOtherTakes = await Session.exists({
+    _id: { $ne: session._id },
+    user: session.user,
+    exam: session.exam,
+  });
+
   await Promise.all([
     Attempt.deleteMany({ session: session._id }),
-    FeedbackRating.deleteMany({ user: session.user, exam: session.exam }),
+    // تقييمات قديمة حُفظت بلا جلسة تتبع أول مرة، ولا تُحذف ما دام للطالب سجل آخر
+    FeedbackRating.deleteMany({
+      user: session.user,
+      exam: session.exam,
+      ...(hasOtherTakes ? { session: session._id } : {}),
+    }),
     PostExamSurvey.deleteMany({ session: session._id }),
     UsefulnessSurvey.deleteMany({ session: session._id }),
   ]);
@@ -268,7 +298,7 @@ const deleteSession = asyncHandler(async (req, res) => {
   }
   await session.deleteOne();
 
-  res.json({ success: true, message: 'تم حذف السجل. يستطيع الطالب أداء الاختبار من جديد.' });
+  res.json({ success: true, message: 'تم حذف السجل' });
 });
 
 module.exports = {

@@ -2,6 +2,7 @@ const { ApiError } = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { FEEDBACK_TYPE_LABELS, USEFULNESS_SURVEY } = require('../constants');
 const { getPostExamSurvey } = require('../services/scaleDefinition.service');
+const { takeNumbers } = require('../services/feedbackExam.service');
 const User = require('../models/User');
 const Group = require('../models/Group');
 const Exam = require('../models/Exam');
@@ -244,7 +245,7 @@ const perStudentExam = asyncHandler(async (req, res) => {
     match.completedAt = range;
   }
 
-  const [sessions, students, groups, exams, questionCounts] = await Promise.all([
+  const [sessions, students, groups, exams, questionCounts, numbers] = await Promise.all([
     Session.find(match)
       .populate({ path: 'user', populate: { path: 'group' } })
       .populate({ path: 'exam', populate: { path: 'topic', populate: { path: 'chapter' } } })
@@ -253,6 +254,11 @@ const perStudentExam = asyncHandler(async (req, res) => {
     Group.find().sort({ name: 1 }).select('name'),
     Exam.find().sort({ title: 1 }).select('title'),
     Question.aggregate([{ $group: { _id: '$exam', count: { $sum: 1 } } }]),
+    // من كل سجلات الطالب لا المصفّاة بالتاريخ، فيبقى رقم المرة ثابتًا
+    takeNumbers({
+      ...(match.exam !== undefined ? { exam: match.exam } : {}),
+      ...(match.user !== undefined ? { user: match.user } : {}),
+    }),
   ]);
 
   const questionCountByExam = {};
@@ -274,6 +280,7 @@ const perStudentExam = asyncHandler(async (req, res) => {
 
       return {
         sessionId: s._id,
+        takeNumber: numbers.get(String(s._id)) || 1,
         studentId: s.user?._id,
         studentName: s.user?.name || 'محذوف',
         username: s.user?.username || '',
@@ -463,6 +470,8 @@ const scaleResultsFor = (Model, definition) =>
     })
     .sort({ submittedAt: -1 });
 
+  const numbers = await takeNumbers({ exam: examDoc._id });
+
   const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   // ثابت، أو دالة تقرأ المقياس الحالي (المقياس البعدي يعدّله المسؤول)
   const { items, choices } = typeof definition === 'function' ? await definition() : definition;
@@ -480,6 +489,7 @@ const scaleResultsFor = (Model, definition) =>
 
   const identity = (r) => ({
     id: r._id,
+    takeNumber: numbers.get(String(r.session)) || 1,
     studentName: r.user?.name || 'محذوف',
     username: r.user?.username || '',
     nationalId: r.user?.nationalId || '',
@@ -530,6 +540,8 @@ const scaleResultsFor = (Model, definition) =>
       itemCount,
       overallAvg: itemCount ? r2(totalScore / itemCount) : 0,
       responseCount: students.length,
+      // قد يجيب الطالب أكثر من مرة، مرة مع كل أداء للاختبار
+      studentCount: new Set(currentRows.map((r) => String(r.user?._id || r._id))).size,
       legacy,
     },
   });
@@ -541,6 +553,7 @@ const usefulnessResults = scaleResultsFor(UsefulnessSurvey, USEFULNESS_SURVEY);
 /*
  * مقياس الفائدة المدركة عبر كل الاختبارات: نتيجة كل طالب في كل اختبار أجاب فيه
  * عن المقياس، ونتيجته التراكمية = متوسط نتائجه في هذه الاختبارات.
+ * من أعاد اختبارًا تُحسب له فيه آخر إجابة.
  * تُحسب من إجابات النسخة الحالية من المقياس فقط (المطابقة بنصوص العبارات)،
  * فلا تختلط بنسخة سابقة إن تغيّرت العبارات لاحقًا.
  */
@@ -552,6 +565,7 @@ const usefulnessCumulative = asyncHandler(async (req, res) => {
   const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
 
   const responses = await UsefulnessSurvey.find()
+    .sort({ submittedAt: 1 })
     .populate({ path: 'user', select: 'name nationalId group', populate: { path: 'group', select: 'name' } })
     .populate({ path: 'exam', select: 'title createdAt' });
 
